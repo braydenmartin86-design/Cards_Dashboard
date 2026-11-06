@@ -54,6 +54,7 @@ function SalesRow({ item, onClick }) {
 function SalesDetailModal({ item, onClose, onUpdate, onDelete }) {
   const isListed = item.status === "Listed";
   const isSold = item.status === "Sold";
+  const [confirmDelete, setConfirmDelete] = useState(false);
 
   // Local state for editable title & description
   const [playerTitle, setPlayerTitle] = useState(item.player || "");
@@ -204,15 +205,53 @@ function SalesDetailModal({ item, onClose, onUpdate, onDelete }) {
             <MiniStat label="Realised profit" value={fmtMoney(item.realisedProfit)} color={item.realisedProfit >= 0 ? "#4E8B6B" : "#B4472E"} emphasis />
           )}
 
-          <button
-            onClick={() => {
-              onDelete(item._source, item.id);
-              onClose();
-            }}
-            style={{ background: "transparent", border: "1px solid #4a2a24", color: "#B4472E", borderRadius: 8, padding: "9px 14px", fontSize: 13, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}
-          >
-            <Trash2 size={14} /> Remove
-          </button>
+          {isListed && (
+            <button
+              type="button"
+              className="btnSecondary"
+              style={{ justifyContent: "center", marginTop: 4 }}
+              onClick={() => {
+                onUpdate(item._source, item.id, {
+                  status: item.grade ? "Graded" : "Raw",
+                  dateListed: null,
+                  lastListingActionAt: null,
+                  listingActions: [...(item.listingActions || []), { date: new Date().toISOString().slice(0, 10), type: "down", price: Number(item.listedPrice) || null }],
+                });
+                onClose();
+              }}
+            >
+              Take down — back to My Cards
+            </button>
+          )}
+
+          {confirmDelete ? (
+            <div style={{ border: "1px solid #B4472E66", borderRadius: 8, padding: "10px 12px", fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
+              Delete this card completely? It won't go back to My Cards, and this can't be undone.
+              <div style={{ display: "flex", gap: 8, marginTop: 8 }}>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDelete(item._source, item.id);
+                    onClose();
+                  }}
+                  style={{ background: "#B4472E", border: "none", color: "#fff", borderRadius: 6, padding: "6px 12px", fontSize: 12.5, cursor: "pointer" }}
+                >
+                  Yes, delete it
+                </button>
+                <button type="button" className="btnSecondary" style={{ fontSize: 12.5, padding: "6px 12px" }} onClick={() => setConfirmDelete(false)}>
+                  Keep it
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => setConfirmDelete(true)}
+              style={{ background: "transparent", border: "1px solid #4a2a24", color: "#B4472E", borderRadius: 8, padding: "9px 14px", fontSize: 13, cursor: "pointer", display: "flex", alignItems: "center", gap: 6, marginTop: 4 }}
+            >
+              <Trash2 size={14} /> Delete permanently
+            </button>
+          )}
         </div>
       </div>
     </div>
