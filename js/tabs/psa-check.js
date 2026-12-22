@@ -6,8 +6,15 @@
 const PSA_CHECK_MULTIPLE = 4;
 const PSA_CHECK_DAYS = 90;
 
+// Checked recently and no PSA 10 sales were found, so there's nothing to enter until it's due again.
+function psaNoSales(c) {
+  if (!c.psaNoSalesAt || priceTrusted(c, "psa10")) return false;
+  return (Date.now() - new Date(c.psaNoSalesAt).getTime()) / 86400000 < PSA_CHECK_DAYS;
+}
+
 function psaCheckNeeded(c) {
   if (c.status !== "Raw" || c.grade || !priceTrusted(c, "raw")) return false;
+  if (psaNoSales(c)) return false;
   const info = priceInfoFor(c, "psa10");
   return !priceTrusted(c, "psa10") || daysSincePrice(info.date) >= PSA_CHECK_DAYS;
 }
@@ -37,12 +44,24 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
   function save(c) {
     const v = values[c.id] || {};
     const psa10 = aud(v.psa10);
-    if (psa10 == null) return;
     const psa9 = aud(v.psa9);
+    if (psa10 == null && psa9 == null) return;
+    if (psa10 == null) return noSales(c, psa9);
     // Only the PSA prices were checked, so the date on the raw price stays as it was.
-    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...cardWithCompValues(x, psa9 != null ? { psa9, psa10 } : { psa10 }, null, source), compsUpdatedAt: x.compsUpdatedAt } : x)));
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...cardWithCompValues(x, psa9 != null ? { psa9, psa10 } : { psa10 }, null, source), compsUpdatedAt: x.compsUpdatedAt, psaNoSalesAt: null } : x)));
     setSaved((s) => [c.id, ...s.filter((id) => id !== c.id)]);
     setValues({ ...values, [c.id]: undefined });
+  }
+  // No PSA 10 sales. Keeps a PSA 9 price if there was one, and asks again when the next check is due.
+  function noSales(c, psa9) {
+    const today = new Date().toISOString().slice(0, 10);
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...(psa9 != null ? cardWithCompValues(x, { psa9 }, null, source) : x), compsUpdatedAt: x.compsUpdatedAt, psaNoSalesAt: today } : x)));
+    setSaved((s) => [c.id, ...s.filter((id) => id !== c.id)]);
+    setValues({ ...values, [c.id]: undefined });
+  }
+  function checkAgain(c) {
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...x, psaNoSalesAt: null } : x)));
+    setSaved((s) => s.filter((id) => id !== c.id));
   }
   const input = { width: 92, padding: "6px 8px", fontSize: 12.5 };
   const sign = currency === "USD" ? "US$" : "A$";
@@ -60,7 +79,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
       {open && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 12.5, color: "#8B90A0", lineHeight: 1.6, marginBottom: 8 }}>
-            Look up each card's PSA 9 and PSA 10 prices and type them in. PSA 9 can be left blank. A card is listed if a PSA 10 at about {PSA_CHECK_MULTIPLE} times its raw price would cover the grading fee. The quickest way is to open the card from your own collection on Hobby Card Index. Its page shows both prices. The link beside each card copies its name so you can search for it instead.
+            Look up each card's PSA 9 and PSA 10 prices and type them in. PSA 9 can be left blank. If a card has no PSA 10 sales, press No sales. A card is listed if a PSA 10 at about {PSA_CHECK_MULTIPLE} times its raw price would cover the grading fee. The quickest way is to open the card from your own collection on Hobby Card Index. Its page shows both prices. The link beside each card copies its name so you can search for it instead.
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 6 }}>
             <Field label="Prices from">
@@ -80,6 +99,14 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
             )}
           </div>
           {results.map((c) => {
+            if (psaNoSales(c)) {
+              return (
+                <div key={c.id} role="status" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
+                  <span style={{ flex: "1 1 220px" }}>✓ <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>No PSA 10 sales, so no grade call. It'll ask again in {PSA_CHECK_DAYS} days.</span></span>
+                  <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => checkAgain(c)}>Undo</button>
+                </div>
+              );
+            }
             const r = compute(c);
             return (
               <div key={c.id} role="status" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
@@ -102,7 +129,8 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
                 <a href={ebaySoldUrl(`${text} PSA 10`)} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: "#2FA89A" }}>eBay sold</a>
                 <input type="number" min="0" step="0.01" aria-label={`PSA 9 price for ${c.player}`} placeholder={`PSA 9 ${sign}`} value={v.psa9 || ""} onChange={(e) => set(c.id, "psa9", e.target.value)} onKeyDown={onKey} style={input} />
                 <input type="number" min="0" step="0.01" aria-label={`PSA 10 price for ${c.player}`} placeholder={`PSA 10 ${sign}`} value={v.psa10 || ""} onChange={(e) => set(c.id, "psa10", e.target.value)} onKeyDown={onKey} style={input} />
-                <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "6px 12px" }} disabled={!(Number(v.psa10) > 0)} onClick={() => save(c)}>Save</button>
+                <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "6px 12px" }} disabled={!(Number(v.psa10) > 0 || Number(v.psa9) > 0)} onClick={() => save(c)}>Save</button>
+                <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`No PSA sales for ${c.player}`} onClick={() => noSales(c, aud(v.psa9))}>No sales</button>
               </div>
             );
           })}
