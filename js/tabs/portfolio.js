@@ -466,7 +466,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
       <>
         <SectionTitle>Is it worth grading?</SectionTitle>
         <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
-          <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only prices a card at the grade it's listed as. The import on My Cards can make a file that adds PSA prices, or type them in with Update Comps.
+          <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only prices a card at the grade it's listed as. Type PSA prices in with PSA price check on My Cards, or with Update Comps.
           {old.length > 0 && (
             <details style={{ marginTop: 6 }}>
               <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Checked an old PSA price above? Confirm it</summary>
@@ -849,11 +849,9 @@ function SearchCopyBlock({ card }) {
         <button className="btnSecondary" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, padding: "6px 12px" }} onClick={copy}>
           {copyState === "copied" ? <Check size={13} /> : <Copy size={13} />} {copyState === "copied" ? "Copied" : "Copy"}
         </button>
-        {hciCardUrl(card) && (
-          <a href={hciCardUrl(card)} target="_blank" rel="noreferrer" className="btnSecondary" style={{ display: "flex", alignItems: "center", fontSize: 12, padding: "6px 12px", textDecoration: "none" }}>
-            Hobby Card Index
-          </a>
-        )}
+        <HciSearchLink card={card} className="btnSecondary" style={{ display: "flex", alignItems: "center", fontSize: 12, padding: "6px 12px", textDecoration: "none" }}>
+          Hobby Card Index
+        </HciSearchLink>
         <a href={point130Url} target="_blank" rel="noreferrer" className="btnSecondary" style={{ display: "flex", alignItems: "center", fontSize: 12, padding: "6px 12px", textDecoration: "none" }}>
           Search 130 Point
         </a>
