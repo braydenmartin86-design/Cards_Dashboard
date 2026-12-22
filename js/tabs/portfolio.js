@@ -461,12 +461,20 @@ function GradingOutlook({ card, computed, onUpdate }) {
   if (card.status !== "Raw" || card.grade) return null;
   if (computed.gradeCall === "NO DATA") {
     const old = ["psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0 && !priceTrusted(card, s));
+    const min10 = psa10Needed(card, card.sport === "Pokémon" ? computePokemonCard : computeCard);
     const missing = [!priceTrusted(card, "raw") && "raw", !priceTrusted(card, "psa10") && "PSA 10"].filter(Boolean).join(" and a ");
     return (
       <>
         <SectionTitle>Is it worth grading?</SectionTitle>
         <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
-          <b>{psaNoSales(card) ? `No PSA 10 sales found when you checked on ${shortPriceDate(card.psaNoSalesAt)}.` : "Not enough data yet."}</b> It needs a {missing} price. The Hobby Card Index export only prices a card at the grade it's listed as. Type PSA prices in with PSA price check on My Cards, or with Update Comps.
+          {psaTooLow(card) ? (
+            <><b>Not worth grading.</b> A PSA 10 sold for less than the {fmtMoney(card.psaBelow.amount)} it needs when you checked on {shortPriceDate(card.psaBelow.date)}.</>
+          ) : (
+            <>
+              <b>{psaNoSales(card) ? `No PSA 10 sales found when you checked on ${shortPriceDate(card.psaNoSalesAt)}.` : "Not enough data yet."}</b> It needs a {missing} price.
+              {min10 != null && <> Grading is worth it if a PSA 10 sells for about <b>{fmtMoney(min10)}</b> or more.</>} Add prices with PSA price check on My Cards, or with Update Comps.
+            </>
+          )}
           {old.length > 0 && (
             <details style={{ marginTop: 6 }}>
               <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Checked an old PSA price above? Confirm it</summary>
