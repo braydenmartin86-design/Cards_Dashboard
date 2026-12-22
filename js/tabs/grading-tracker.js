@@ -80,6 +80,7 @@ function SubmissionPlanner({ cards, pokemonCards, onUpdateCardIn }) {
         status: "At Grading",
         gradingService: c._service,
         gradingCostPaid: c._fee,
+        gradingCostAuto: true,
         gradingSentDate: today,
         ...(postageEach ? { shipping: Math.round(((Number(c.shipping) || 0) + postageEach) * 100) / 100 } : {}),
       });

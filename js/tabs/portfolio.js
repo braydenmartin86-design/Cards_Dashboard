@@ -298,32 +298,116 @@ const COMPS_AGE_STYLE = {
   never: { background: "#22252D", color: "#8B90A0", border: "1px solid #333844" },
 };
 
-// Tag on each card row counting the days since its market values were last updated:
-// green under 2 weeks, gold 2 weeks to a month, red over a month, grey if never.
-function CompsAgeTag({ card }) {
-  if (card.status !== "Raw" && card.status !== "Graded") return null;
-  const days = compsAgeDays(card);
-  const style = days == null ? COMPS_AGE_STYLE.never : days < 14 ? COMPS_AGE_STYLE.fresh : days < STALE_COMPS_DAYS ? COMPS_AGE_STYLE.aging : COMPS_AGE_STYLE.stale;
-  const text = days == null ? "No comps" : days === 0 ? "Today" : `${days} day${days === 1 ? "" : "s"}`;
+// Tag on each card row: where its price came from and when. Green under 2 weeks, gold 2 weeks to a
+// month, red over a month or when the source isn't known (those prices don't drive any calls).
+function PriceSourceTag({ card }) {
+  if (!["Raw", "Graded", "Listed", "At Grading"].includes(card.status)) return null;
+  const slot = ownPriceSlot(card);
+  const hasPrice = slot && card[PRICE_SLOT_FIELDS[slot]] != null;
+  const info = hasPrice ? priceInfoFor(card, slot) : null;
+  const known = info && PRICE_SOURCES[info.source];
+  const days = info ? daysSincePrice(info.date) : null;
+  const style = !hasPrice ? COMPS_AGE_STYLE.never : !known || info.source === "ai" ? COMPS_AGE_STYLE.stale : days < 14 ? COMPS_AGE_STYLE.fresh : days < STALE_COMPS_DAYS ? COMPS_AGE_STYLE.aging : COMPS_AGE_STYLE.stale;
+  const text = !hasPrice ? "No price" : !known ? "Unconfirmed price" : `${known.short} · ${shortPriceDate(info.date)}`;
+  const title = !hasPrice ? "No market value saved for this card" : !known ? "This price was saved before the app tracked sources, so it may be from CardSight. It isn't used for sell or grade calls." : `${known.label}, ${info.date}`;
   return (
     <span
-      title={days == null ? "Market values have never been updated" : `Market values last updated ${card.compsUpdatedAt}`}
-      style={{
-        ...style,
-        fontSize: 9.5,
-        fontWeight: 600,
-        padding: "1px 6px",
-        borderRadius: 4,
-        textTransform: "uppercase",
-        letterSpacing: "0.3px",
-        whiteSpace: "nowrap",
-        display: "inline-block",
-        marginLeft: 8,
-        verticalAlign: "middle",
-      }}
+      title={title}
+      style={{ ...style, fontSize: 10.5, fontWeight: 600, padding: "1px 6px", borderRadius: 4, whiteSpace: "nowrap", display: "inline-block", marginLeft: 8, verticalAlign: "middle" }}
     >
       {text}
     </span>
+  );
+}
+function daysSincePrice(date) {
+  return Math.max(0, Math.round((Date.now() - new Date(date).getTime()) / 86400000));
+}
+function shortPriceDate(date) {
+  const d = new Date(`${date}T12:00:00`);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return d.toLocaleDateString("en-AU", { day: "numeric", month: "short", ...(sameYear ? {} : { year: "2-digit" }) });
+}
+// "Hobby Card Index · 22 Dec" under a value in the card's detail view.
+function PriceSourceLine({ card, slot, estimated = false }) {
+  const base = { fontSize: 11, marginTop: 4, lineHeight: 1.4 };
+  if (estimated) return <div style={{ ...base, color: "#C9A227" }}>Estimated by the app</div>;
+  if (card[PRICE_SLOT_FIELDS[slot]] == null) return null;
+  const info = priceInfoFor(card, slot);
+  const known = info && PRICE_SOURCES[info.source];
+  if (!known) return <div style={{ ...base, color: "#D9822B" }}>Source unknown</div>;
+  return <div style={{ ...base, color: info.source === "ai" ? "#D9822B" : "#8B90A0" }}>{known.label} · {shortPriceDate(info.date)}</div>;
+}
+
+// Prices the app isn't using because it doesn't know where they came from, with a button to keep
+// each one if you know it's right.
+function UnconfirmedPrices({ card, onUpdate }) {
+  const slots = (card.grade ? [ownPriceSlot(card)] : ["raw", "psa9", "psa10"]).filter((s) => s && card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s));
+  if (!slots.length || (card.status !== "Raw" && card.status !== "Graded" && card.status !== "Listed")) return null;
+  const today = new Date().toISOString().slice(0, 10);
+  return (
+    <div style={{ fontSize: 12, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "8px 10px", marginBottom: 10, lineHeight: 1.5 }}>
+      ⚠️ The app doesn't know where {slots.length === 1 ? "this price" : "these prices"} came from, so {slots.length === 1 ? "it isn't" : "they aren't"} used for sell or grade calls. Import from Hobby Card Index, use 🔄 Update Comps, or if you've just checked it:
+      <div style={{ marginTop: 6, display: "flex", gap: 8, flexWrap: "wrap" }}>
+        {slots.map((s) => (
+          <button key={s} type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => onUpdate({ ...card, priceInfo: stampPriceInfo(card, [s], "you", today), compsUpdatedAt: today, ...(card.grade ? { compsGrade: card.grade } : {}) })}>
+            ✓ {gradeSlotLabel(card, s)} at {fmtMoney(card[PRICE_SLOT_FIELDS[s]])} is right
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+// Grading fees you paid. Until you enter one, a card you had graded uses today's price list.
+function GradingCostBox({ card, computed, onUpdate }) {
+  const [value, setValue] = useState("");
+  useEffect(() => setValue(""), [card.id]);
+  if (!computed.gradingCostEstimated) return null;
+  const missing = card.status === "Listed" || card.status === "Sold";
+  const n = Number(value);
+  const save = () => n > 0 && onUpdate({ ...card, gradingCostPaid: n, gradingCostAuto: false });
+  return (
+    <div style={{ fontSize: 12, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "8px 10px", marginBottom: 12, lineHeight: 1.5 }}>
+      {missing
+        ? "⚠️ No grading cost is recorded, so the total cost leaves it out and the profit is too high."
+        : `⚠️ The grading cost is an estimate from today's price list, so this total will move with the exchange rate.`}{" "}
+      What did you actually pay to grade it{card.gradingService ? ` (${card.gradingService})` : ""}?
+      <div style={{ marginTop: 6, display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
+        <input type="number" min="0" step="0.01" aria-label="Grading cost paid in Australian dollars" placeholder="A$ paid" value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} style={{ width: 110, padding: "5px 8px", fontSize: 12.5 }} />
+        <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "6px 12px" }} disabled={!(n > 0)} onClick={save}>Save cost</button>
+        <span style={{ color: "#8B90A0" }}>Card, shipping and holding are already counted.</span>
+      </div>
+    </div>
+  );
+}
+
+// Above the table: what still needs your attention before the calls can be trusted.
+function PriceHealthNotice({ cards, onSelect }) {
+  const held = cards.filter((c) => c.status === "Raw" || c.status === "Graded");
+  const unpriced = held.filter((c) => { const s = ownPriceSlot(c); return !s || !priceTrusted(c, s); });
+  const fees = cards.filter((c) => c.gradingCostEstimated);
+  if (!unpriced.length && !fees.length) return null;
+  const names = (list) => list.slice(0, 12).map((c) => (
+    <button key={c.id} type="button" className="btnSecondary" style={{ fontSize: 12, padding: "4px 9px" }} onClick={() => onSelect(c.id)}>
+      {c.player}{c.grade ? ` ${c.grade}` : ""}
+    </button>
+  ));
+  const block = { display: "flex", gap: 6, flexWrap: "wrap", alignItems: "center", marginTop: 6 };
+  return (
+    <div style={{ marginTop: 12, border: "1px solid #D9822B55", borderRadius: 10, padding: "12px 14px", background: "#191B22", fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
+      {unpriced.length > 0 && (
+        <div>
+          <b style={{ color: "#D9822B" }}>{unpriced.length} card{unpriced.length === 1 ? " has" : "s have"} no confirmed price</b>, so {unpriced.length === 1 ? "it gets" : "they get"} no sell or grade call.
+          <div style={block}>{names(unpriced)}{unpriced.length > 12 && <span style={{ color: "#8B90A0" }}>and {unpriced.length - 12} more</span>}</div>
+        </div>
+      )}
+      {fees.length > 0 && (
+        <div style={{ marginTop: unpriced.length ? 10 : 0 }}>
+          <b style={{ color: "#D9822B" }}>{fees.length} graded card{fees.length === 1 ? "" : "s"} with an unconfirmed grading cost.</b> Open {fees.length === 1 ? "it" : "each one"} and enter what you paid.
+          <div style={block}>{names(fees)}</div>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -372,11 +456,11 @@ function CardRow({ card, onClick, gridCols }) {
               📍 {card.location}
             </span>
           )}
-          <CompsAgeTag card={card} />
+          <PriceSourceTag card={card} />
         </div>
       </div>
       <div style={{ color: "#A7ADBB" }}>{card.status}{card.grade ? ` · ${card.grade}` : ""}</div>
-      <div>{fmtMoney(computed.totalCost)}</div>
+      <div title={computed.gradingCostEstimated ? "Grading cost not confirmed" : undefined}>{computed.gradingCostEstimated ? "≈ " : ""}{fmtMoney(computed.totalCost)}</div>
       <div style={{ color: computed.rawGGR >= 0 ? "#4E8B6B" : "#B4472E" }}>{computed.rawGGR != null ? fmtMoney(computed.rawGGR) : "—"}</div>
       <div style={{ color: computed.gradedEV >= 0 ? "#4E8B6B" : "#B4472E" }}>{computed.gradedEV != null ? fmtMoney(computed.gradedEV) : "—"}</div>
       <div style={{ color: card.expectedListProfit >= 0 ? "#4E8B6B" : card.expectedListProfit != null ? "#B4472E" : "#5C6270", fontWeight: card.expectedListProfit != null ? 600 : 400 }}>
@@ -457,16 +541,18 @@ function AddCardModal({ onClose, onSave, playerLabel }) {
     const rawAvg = avgOfSales(form.rawSale1, form.rawSale2);
     const psa9Avg = avgOfSales(form.psa9Sale1, form.psa9Sale2);
     const psa10Avg = avgOfSales(form.psa10Sale1, form.psa10Sale2);
+    const priced = [["raw", rawAvg], ["psa9", psa9Avg], ["psa10", psa10Avg]].filter(([, v]) => v != null).map(([k]) => k);
     onSave({
       ...form,
+      ...(priced.length ? { priceInfo: stampPriceInfo(null, priced, "you", today), compsUpdatedAt: today, compsGrade: form.grade || undefined } : {}),
       paid: Number(form.paid) || 0,
       shipping: Number(form.shipping) || 0,
       rawAvg,
       psa9Avg,
       psa10Avg,
-      rawHistory: rawAvg != null ? [{ date: today, value: rawAvg }] : [],
-      psa9History: psa9Avg != null ? [{ date: today, value: psa9Avg }] : [],
-      psa10History: psa10Avg != null ? [{ date: today, value: psa10Avg }] : [],
+      rawHistory: rawAvg != null ? [{ date: today, value: rawAvg, source: "you" }] : [],
+      psa9History: psa9Avg != null ? [{ date: today, value: psa9Avg, source: "you" }] : [],
+      psa10History: psa10Avg != null ? [{ date: today, value: psa10Avg, source: "you" }] : [],
       outOf: form.numbered && form.outOf !== "" ? Number(form.outOf) : null,
       quantity: Number(form.quantity) || 1,
       actualSellPrice: form.actualSellPrice === "" ? null : Number(form.actualSellPrice),
@@ -643,7 +729,7 @@ function SearchCopyBlock({ card }) {
   );
 }
 
-// ===== Comp updates from CardSight =====
+// ===== Updating prices by hand =====
 
 // Starting point for the comp search, split out of the card's free-text "Card / set" field
 // (e.g. "2024 Prizm Silver" -> year 2024, set Prizm, parallel Silver). Once corrected and
@@ -674,7 +760,7 @@ function tierKeyForGrade(grade) {
   return valueSlotForGrade(g);
 }
 
-// eBay sold / 130point search text for one tier, for when CardSight has no confident comps.
+// eBay sold / 130point search text for one tier, to check prices yourself.
 // Raw searches exclude slabbed copies.
 function tierSearchText(details, grade) {
   const parallel = /^base$/i.test(String(details.parallel_or_variant || "").trim()) ? "" : details.parallel_or_variant;
@@ -721,10 +807,15 @@ function compTiersFor(grade) {
 }
 
 // Comp values found for a card, written into its market-value columns plus price history.
-// `values`: { raw?: aud, psa9?: aud, psa10?: aud }.
-function cardWithCompValues(card, values, details, trend) {
-  const today = new Date().toISOString().slice(0, 10);
+// `values`: { raw?: aud, psa9?: aud, psa10?: aud }. `source`: a PRICE_SOURCES key, or one per slot
+// ({ raw: "you", psa9: "pasted" }). `date`: when the price is from (default today).
+function cardWithCompValues(card, values, details, source, date) {
+  const today = date || new Date().toISOString().slice(0, 10);
+  const slots = Object.keys(values).filter((k) => TIER_FIELDS[k] && values[k] != null);
   const patch = { compsUpdatedAt: today };
+  for (const slot of slots) {
+    patch.priceInfo = stampPriceInfo({ priceInfo: patch.priceInfo || card.priceInfo }, [slot], typeof source === "string" ? source : source[slot], today);
+  }
   if (details) patch.compSearch = details;
   // Graded cards: remember which grade these comps are for, so old values for another grade
   // (e.g. PSA 9 prices on what came back a BGS 9.5) can be flagged.
@@ -740,9 +831,8 @@ function cardWithCompValues(card, values, details, trend) {
     if (!history.length && card[f.avg] != null && card[f.avg] !== value) {
       history = [{ date: card.compsUpdatedAt || card.datePurchased || today, value: card[f.avg] }];
     }
-    patch[f.history] = appendHistoryIfChanged(history, card[f.avg], value, today);
+    patch[f.history] = appendHistoryIfChanged(history, value, today, patch.priceInfo && patch.priceInfo[key] ? patch.priceInfo[key].source : undefined);
   }
-  if (trend && trend.points && trend.points.length >= 2) patch.priceTrend = { ...trend, fetchedAt: today };
   return { ...card, ...patch, id: card.id };
 }
 
@@ -753,19 +843,17 @@ function compsAgeDays(card) {
 }
 const STALE_COMPS_DAYS = 30;
 
-// Searches CardSight for recent comps on one card and lets you choose what to use: tick or untick
-// grades and individual sales, or type in up to 3 sold prices yourself. Shared by My Cards,
-// Pokémon, the Buy Evaluator and Grade Check — `onApply({ values, details, trend })` decides
-// where the chosen values go.
+// Update a card's prices from sold listings: paste a sold-results page (Gemini reads it and only
+// sales of this exact card count), or type in up to 3 sold prices. Shared by My Cards, Pokémon, the
+// Buy Evaluator and Grade Check — `onApply({ values, details, sources })` decides where the
+// chosen values go; `sources` says how each one was found.
 // `card` needs player, card ("Card / set" text), cardNum, sport and optionally compSearch.
-function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNoun = "value", defaultOpen = false, savedTrend, updatedAt, headerExtra }) {
+function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNoun = "value", defaultOpen = false, updatedAt, headerExtra }) {
   const [open, setOpen] = useState(defaultOpen);
   const [details, setDetails] = useState(() => compSearchDefaults(card));
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(null);
   const [found, setFound] = useState(null);
-  const [trend, setTrend] = useState(null);
-  const [trendNote, setTrendNote] = useState(null);
   const [applied, setApplied] = useState(false);
   // Per tier: { use, ticked: [bool per sale], manual: ["", "", ""] }. High-confidence tiers start
   // ticked; the rest can be ticked after checking the listings, or given values typed in by hand.
@@ -777,8 +865,6 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
     setDetails(compSearchDefaults(card));
     setChoices({});
     setFound(null);
-    setTrend(null);
-    setTrendNote(null);
     setApplied(false);
     setPasteText("");
     setPasteInfo(null);
@@ -786,8 +872,7 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
   }, [identity]);
 
   const tiers = compTiersFor(grade);
-  const [source, setSource] = useState(null); // "cardsight" | "pasted"
-  const [cacheInfo, setCacheInfo] = useState(null);
+  const [source, setSource] = useState(null); // "pasted" | "manual"
   const [showPaste, setShowPaste] = useState(false);
   const [pasteText, setPasteText] = useState("");
   const [pasteInfo, setPasteInfo] = useState(null);
@@ -809,11 +894,9 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
   }
 
   // Shows the price boxes for each grade without searching anything — for typing in prices
-  // you've looked up yourself (e.g. when CardSight's calls are used up).
+  // you've looked up yourself.
   function enterByHand() {
     setError(null);
-    setTrend(null);
-    setTrendNote(null);
     setApplied(false);
     setPasteInfo(null);
     setSource("manual");
@@ -825,17 +908,14 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
     setChoices(Object.fromEntries(results.map((r) => [r.key, { use: r.highConfidence, ticked: r.sales.map(() => true), manual: ["", "", ""] }])));
   }
 
-  // Sales copied from an eBay sold search (or 130 Point / CardHedger) — read by Gemini, matched
-  // with the same rules as CardSight's sales, no CardSight calls.
+  // Sales copied from an eBay sold search (or 130 Point / CardHedger) — read by Gemini, then
+  // matched so only sales of this exact card count.
   async function readPasted() {
     if (!pasteText.trim()) return;
     setLoading(true);
     setError(null);
     setFound(null);
-    setTrend(null);
-    setTrendNote(null);
     setApplied(false);
-    setCacheInfo(null);
     setPasteInfo(null);
     try {
       const { sales, skipped } = await readSoldListingsFromText(pasteText);
@@ -843,40 +923,6 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
       showResults(compsFromPastedSales({ ...details, sport: card.sport }, tiers, sales));
       setSource("pasted");
       setPasteInfo({ count: sales.length, skipped });
-    } catch (e) {
-      setError(e.message || String(e));
-    } finally {
-      setLoading(false);
-    }
-  }
-
-  async function lookUp(fresh = false) {
-    setLoading(true);
-    setError(null);
-    setFound(null);
-    setTrend(null);
-    setTrendNote(null);
-    setApplied(false);
-    setPasteInfo(null);
-    try {
-      const results = await findCompsForTiers({ ...details, sport: card.sport }, tiers, { fresh });
-      showResults(results);
-      setSource("cardsight");
-      setCacheInfo(results.cache || null);
-      // Price trend for the tier this card is actually in.
-      const trendTier = results.find((r) => (grade ? r.grade === grade : r.key === "raw")) || results[0];
-      const cardId = trendTier.cardId || results.map((r) => r.cardId).find(Boolean);
-      if (cardId) {
-        try {
-          const points = await fetchPriceTrend(cardId, { parallelId: trendTier.parallelId, gradeId: trendTier.gradeId, graded: Boolean(grade) });
-          setTrend({ points, cardId, label: grade || "Raw" });
-          if (points.length < 2) setTrendNote("Not enough recent sales for a trend line.");
-        } catch (e) {
-          setTrendNote(`Price trend unavailable: ${e.message}`);
-        }
-      } else {
-        setTrendNote("CardSight couldn't link these sales to a catalogue card, so there's no price trend.");
-      }
     } catch (e) {
       setError(e.message || String(e));
     } finally {
@@ -908,12 +954,10 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
 
   function apply() {
     const values = Object.fromEntries(applicable.map((r) => [r.key, tierValue(r).aud]));
-    onApply({ values, details, trend: trend && trend.points.length >= 2 ? trend : null });
+    const sources = Object.fromEntries(applicable.map((r) => [r.key, tierValue(r).manual ? "you" : "pasted"]));
+    onApply({ values, details, sources });
     setApplied(true);
   }
-
-  const kept = savedTrend && savedTrend.points && savedTrend.points.length >= 2 ? savedTrend : null;
-  const shownTrend = trend && trend.points.length >= 2 ? trend : kept;
 
   return (
     <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", marginBottom: 16, background: "#14161C" }}>
@@ -924,15 +968,6 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
         {headerExtra}
         {updatedAt && <span style={{ fontSize: 11, color: "#6B7180", marginLeft: "auto" }}>Last updated {updatedAt}</span>}
       </div>
-
-      {shownTrend && (
-        <div style={{ marginTop: 10 }}>
-          <div style={{ fontSize: 11, color: "#8B90A0", marginBottom: 4 }}>
-            CardSight price trend · {shownTrend.label} · weekly median sold price (A$){trendChangeText(shownTrend.points)}
-          </div>
-          <TrendSparkline history={shownTrend.points} color="#2FA89A" />
-        </div>
-      )}
 
       {open && (
         <div style={{ marginTop: 10 }}>
@@ -951,10 +986,7 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
                   onChange={(e) => setDetails({ ...details, [field]: e.target.value })}
                   onKeyDown={(e) => {
                     // Inside the Buy Evaluator's form, Enter would otherwise submit the whole form.
-                    if (e.key === "Enter") {
-                      e.preventDefault();
-                      if (!loading && details.player_name) lookUp(false);
-                    }
+                    if (e.key === "Enter") e.preventDefault();
                   }}
                   style={{ padding: "5px 8px", fontSize: 12.5 }}
                 />
@@ -962,14 +994,11 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
             ))}
           </div>
           <div style={{ fontSize: 11, color: "#6B7180", marginBottom: 8, lineHeight: 1.5 }}>
-            Searches the last {COMPS_PER_TIER} sales for {grade ? grade : "Raw, PSA 9 and PSA 10"}. High-confidence results are ticked for you (that needs the card #, so add it from the back of the card). Low-confidence ones can be ticked after checking the listings, or you can type in prices yourself.
+            Uses the last {COMPS_PER_TIER} sales for {grade ? grade : "Raw, PSA 9 and PSA 10"}. Paste a sold-listings page and confident matches are ticked for you (that needs the card #, from the back of the card), or type in sold prices yourself.
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
-            <button type="button" className="btnPrimary" style={{ fontSize: 12.5, padding: "7px 14px" }} onClick={() => lookUp(false)} disabled={loading || !details.player_name}>
-              {loading ? "Searching sold listings…" : "CardSight Comps"}
-            </button>
             <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 12px" }} onClick={() => setShowPaste((v) => !v)}>
-              📋 Paste sold listings instead {showPaste ? "▲" : "▼"}
+              📋 Paste sold listings {showPaste ? "▲" : "▼"}
             </button>
             <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 12px" }} onClick={enterByHand} disabled={loading}>
               ✍️ Enter prices by hand
@@ -978,7 +1007,7 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
           {showPaste && (
             <div style={{ marginTop: 8, border: "1px solid #2C303B", borderRadius: 6, padding: "8px 10px" }}>
               <div style={{ fontSize: 11, color: "#8B90A0", marginBottom: 6, lineHeight: 1.5 }}>
-                No CardSight calls. Open the{" "}
+                Open the{" "}
                 <a href={ebaySoldUrl(tierSearchText(details, grade))} target="_blank" rel="noreferrer" style={{ color: "#2FA89A" }}>
                   eBay sold search ↗
                 </a>{" "}
@@ -1003,15 +1032,6 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
               Read {pasteInfo.count} sold listing{pasteInfo.count === 1 ? "" : "s"} from your paste (prices in A$ converted at the live rate for matching){pasteInfo.skipped ? ` · ${pasteInfo.skipped} skipped (other currency)` : ""}.
             </div>
           )}
-          {found && source === "cardsight" && cacheInfo && cacheInfo.cached > 0 && (
-            <div style={{ fontSize: 11, color: "#8B90A0", marginTop: 8 }}>
-              ♻️ Reused {cacheInfo.cached} saved search{cacheInfo.cached === 1 ? "" : "es"} from the last {Math.max(1, cacheInfo.oldestCachedDays)} day{Math.max(1, cacheInfo.oldestCachedDays) === 1 ? "" : "s"} (saved {cacheInfo.cached} CardSight call{cacheInfo.cached === 1 ? "" : "s"}).{" "}
-              <button type="button" onClick={() => lookUp(true)} disabled={loading} style={{ background: "transparent", border: "none", color: "#2FA89A", fontSize: 11, cursor: "pointer", padding: 0 }}>
-                Search fresh instead
-              </button>
-            </div>
-          )}
-
           {found && (
             <div style={{ marginTop: 12, display: "flex", flexDirection: "column", gap: 8 }}>
               {found.map((r) => {
@@ -1106,7 +1126,6 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
                   </div>
                 );
               })}
-              {trendNote && <div style={{ fontSize: 11, color: "#6B7180" }}>{trendNote}</div>}
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
                 <button type="button" className="btnPrimary" style={{ fontSize: 12.5, padding: "7px 14px" }} onClick={apply} disabled={applicable.length === 0 || applied}>
                   {applied ? "Applied ✓" : `Apply ${applicable.length} ${applyNoun}${applicable.length === 1 ? "" : "s"}`}
@@ -1156,7 +1175,7 @@ function PokemonPricesPanel({ details, onApply, grade = null }) {
     if (use.raw && result.rawAud != null) values.raw = result.rawAud;
     if (use.psa9 && result.psa9) values.psa9 = result.psa9.aud;
     if (use.psa10 && result.psa10) values.psa10 = result.psa10.aud;
-    onApply({ values, details: { ...details, pptId: result.id }, trend: null });
+    onApply({ values, details: { ...details, pptId: result.id }, sources: Object.fromEntries(Object.keys(values).map((k) => [k, "ppt"])) });
     setApplied(true);
   }
 
@@ -1182,7 +1201,7 @@ function PokemonPricesPanel({ details, onApply, grade = null }) {
           {loading ? "Loading Pokémon prices…" : "🧬 Get Pokémon prices (PokemonPriceTracker)"}
         </button>
         <span style={{ fontSize: 11, color: "#6B7180" }}>
-          No CardSight calls{result && result.creditsLeft != null ? ` · ${result.creditsLeft} PokemonPriceTracker credits left today` : " · uses ~2–12 of 100 free daily credits"}
+          {result && result.creditsLeft != null ? `${result.creditsLeft} PokemonPriceTracker credits left today` : "Uses ~2–12 of 100 free daily credits"}
         </span>
       </div>
       {error && <div style={{ fontSize: 12, color: "#B4472E", marginTop: 6 }}>{error}</div>}
@@ -1213,7 +1232,7 @@ function PokemonPricesPanel({ details, onApply, grade = null }) {
           </div>
           {grade && !psaSlab && (
             <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 4, lineHeight: 1.5 }}>
-              PokemonPriceTracker only tracks PSA grades, so these can't be used for your {grade} — shown for reference only. Use CardSight Comps or enter {grade} sales by hand.
+              PokemonPriceTracker only tracks PSA grades, so these can't be used for your {grade} — shown for reference only. Paste {grade} sold listings or enter {grade} sales by hand.
             </div>
           )}
           {grade && psaSlab && (
@@ -1238,14 +1257,7 @@ function PokemonPricesPanel({ details, onApply, grade = null }) {
   );
 }
 
-// " · up 12% over 12 weeks" from a trend's first and last points.
-function trendChangeText(points) {
-  const change = trendChangePct(points);
-  if (change == null) return "";
-  const pct = Math.round(Math.abs(change) * 100);
-  return pct < 2 ? " · flat" : ` · ${change > 0 ? "up" : "down"} ${pct}% over ${points.length} weeks`;
-}
-
+// How far a price trend moved from start to end (null if there are too few points).
 function trendChangePct(points) {
   if (!points || points.length < 2) return null;
   // Average the first and last 3 weeks so one odd week doesn't swing it.
@@ -1304,10 +1316,9 @@ function CompUpdater({ card, onUpdate }) {
     <CompFinder
       card={card}
       grade={card.grade || null}
-      savedTrend={card.priceTrend}
       updatedAt={card.compsUpdatedAt}
       headerExtra={<MarketMoversLink key={card.id} card={card} grade={card.grade || null} onSave={(mmUrl) => onUpdate({ ...card, mmUrl })} />}
-      onApply={({ values, details, trend, extra }) => onUpdate({ ...cardWithCompValues(card, values, details, trend), ...(extra || {}) })}
+      onApply={({ values, details, sources }) => onUpdate(cardWithCompValues(card, values, details, sources))}
     />
   );
 }
@@ -1643,132 +1654,6 @@ function ListingHelper({ card, computed, onUpdate }) {
   );
 }
 
-// One click to refresh comps on every card you hold. Only high-confidence results are written
-// (anything else is listed for you to check by hand), cards run one at a time to stay under
-// CardSight's rate limit, and by default cards checked in the last 30 days are skipped to save quota.
-function BulkCompRefresh({ cards, setCards, isPokemon = false }) {
-  const [onlyStale, setOnlyStale] = useState(true);
-  const [progress, setProgress] = useState(null); // { done, total, current }
-  const [summary, setSummary] = useState(null);
-  const [showSkipped, setShowSkipped] = useState(false);
-  const stopRef = useRef(false);
-  const quota = useCardSightQuota();
-
-  const held = cards.filter((c) => c.status === "Raw" || c.status === "Graded");
-  const lastChecked = (c) => [c.compsUpdatedAt, c.compsCheckedAt].filter(Boolean).sort().pop();
-  const isDue = (c) => {
-    const d = lastChecked(c);
-    return !d || (Date.now() - new Date(d).getTime()) / 86400000 >= STALE_COMPS_DAYS;
-  };
-  const queue = onlyStale ? held.filter(isDue) : held;
-  const neverUpdated = held.filter((c) => !c.compsUpdatedAt).length;
-  const stale = held.filter((c) => compsAgeDays(c) != null && compsAgeDays(c) >= STALE_COMPS_DAYS).length;
-
-  async function run() {
-    if (!queue.length || progress || cardSightQuota) return;
-    stopRef.current = false;
-    setSummary(null);
-    const result = { updated: [], skipped: [], failed: [] };
-    for (let i = 0; i < queue.length; i++) {
-      if (stopRef.current) break;
-      const card = queue[i];
-      setProgress({ done: i, total: queue.length, current: card.player });
-      const today = new Date().toISOString().slice(0, 10);
-      try {
-        const found = await findCompsForTiers({ ...compSearchDefaults(card), sport: isPokemon ? "Pokémon" : card.sport }, compTiersFor(card.grade || null));
-        const values = {};
-        for (const r of found) if (r.highConfidence && TIER_FIELDS[r.key]) values[r.key] = r.priceAud;
-        if (Object.keys(values).length) {
-          setCards((prev) => prev.map((c) => (c.id === card.id ? { ...cardWithCompValues(c, values, null, null), compsCheckedAt: today } : c)));
-          result.updated.push({ card, values });
-        } else {
-          setCards((prev) => prev.map((c) => (c.id === card.id ? { ...c, compsCheckedAt: today } : c)));
-          const why = [...new Set(found.flatMap((r) => r.reasons))].join(", ");
-          result.skipped.push({ card, why: why || "no confident match" });
-        }
-      } catch (e) {
-        if (isQuotaError(e)) {
-          result.quotaStopped = queue.length - i;
-          break;
-        }
-        result.failed.push({ card, why: e.message || String(e) });
-      }
-    }
-    setProgress(null);
-    setSummary(result);
-  }
-
-  if (!held.length) return null;
-
-  return (
-    <div style={{ marginTop: 16, border: "1px solid #2C303B", borderRadius: 10, padding: "12px 14px", background: "#191B22" }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-        {progress ? (
-          <>
-            <button className="btnSecondary" style={{ fontSize: 12.5 }} onClick={() => (stopRef.current = true)}>
-              Stop
-            </button>
-            <span style={{ fontSize: 12.5, color: "#8B90A0" }}>
-              Updating {progress.done + 1} of {progress.total}: {progress.current}…
-            </span>
-          </>
-        ) : (
-          <>
-            <button
-              className="btnPrimary"
-              style={{ fontSize: 12.5, padding: "7px 14px" }}
-              onClick={run}
-              disabled={!queue.length || Boolean(quota)}
-              title={quota ? "Paused — CardSight's monthly API calls are used up" : ""}
-            >
-              🔄 Update all comps ({queue.length})
-            </button>
-            <label style={{ display: "flex", alignItems: "center", gap: 6, margin: 0, fontSize: 12, color: "#A7ADBB", cursor: "pointer" }}>
-              <input type="checkbox" checked={onlyStale} onChange={(e) => setOnlyStale(e.target.checked)} style={{ width: "auto", margin: 0 }} />
-              Skip cards checked in the last {STALE_COMPS_DAYS} days
-            </label>
-          </>
-        )}
-        <span style={{ fontSize: 11.5, color: stale ? "#C9A227" : "#6B7180", marginLeft: "auto" }}>
-          {stale ? `⏱ ${stale} card${stale === 1 ? "" : "s"} with comps over ${STALE_COMPS_DAYS} days old · ` : ""}
-          {neverUpdated} never updated
-        </span>
-      </div>
-      {!progress && !summary && (
-        <div style={{ fontSize: 11, color: "#6B7180", marginTop: 6 }}>
-          Only high-confidence results are saved — cards need their card # for that. Each card uses about 4–5 CardSight lookups.
-        </div>
-      )}
-      {summary && (
-        <div style={{ fontSize: 12, color: "#A7ADBB", marginTop: 8, lineHeight: 1.6 }}>
-          <span style={{ color: "#4E8B6B", fontWeight: 600 }}>{summary.updated.length} updated</span>
-          {" · "}
-          {summary.skipped.length} not confident enough
-          {summary.failed.length ? ` · ${summary.failed.length} failed` : ""}
-          {summary.quotaStopped ? (
-            <span style={{ color: "#C9A227" }}> · stopped: CardSight's monthly calls ran out with {summary.quotaStopped} card{summary.quotaStopped === 1 ? "" : "s"} left</span>
-          ) : null}
-          {summary.skipped.length + summary.failed.length > 0 && (
-            <button type="button" onClick={() => setShowSkipped((v) => !v)} style={{ background: "transparent", border: "none", color: "#2FA89A", fontSize: 12, cursor: "pointer", marginLeft: 8 }}>
-              {showSkipped ? "Hide" : "Show"} which
-            </button>
-          )}
-          {showSkipped && (
-            <div style={{ marginTop: 6, fontSize: 11.5, color: "#8B90A0" }}>
-              {[...summary.skipped, ...summary.failed].map(({ card, why }) => (
-                <div key={card.id}>
-                  {card.player} — {card.card} {card.cardNum}: <span style={{ color: "#6B7180" }}>{why}</span>
-                </div>
-              ))}
-              <div style={{ marginTop: 4, color: "#6B7180" }}>Open a card and use "Update Comps" to check its sales and apply them by hand.</div>
-            </div>
-          )}
-        </div>
-      )}
-    </div>
-  );
-}
-
 // ===== Monthly price check (then vs now) =====
 // Once a month: open each card in Market Movers (set it to AUD), type today's value, and see how
 // far it moved since last time. Each value goes into the card's price history, so Home's price
@@ -1782,7 +1667,7 @@ function ownTierKey(c) {
 function thenVsNow(c) {
   const key = ownTierKey(c);
   if (!key) return null;
-  const pts = (c[TIER_FIELDS[key].history] || []).filter((p) => p && Number(p.value) > 0);
+  const pts = comparableHistory(c[TIER_FIELDS[key].history]);
   if (pts.length < 2) return null;
   const then = pts[pts.length - 2];
   const now = pts[pts.length - 1];
@@ -1805,7 +1690,8 @@ function MonthlyPriceCheck({ cards, setCards }) {
   const due = held
     .filter((c) => {
       const d = lastChecked(c);
-      return !d || (Date.now() - new Date(d).getTime()) / 86400000 >= STALE_COMPS_DAYS;
+      const slot = ownPriceSlot(c);
+      return !d || !slot || !priceTrusted(c, slot) || (Date.now() - new Date(d).getTime()) / 86400000 >= STALE_COMPS_DAYS;
     })
     .sort((a, b) => Boolean(b.mmUrl) - Boolean(a.mmUrl) || (Number(b[TIER_FIELDS[ownTierKey(b)].avg]) || 0) - (Number(a[TIER_FIELDS[ownTierKey(a)].avg]) || 0));
   // Cards checked in the last 35 days that have something to compare against.
@@ -1826,7 +1712,7 @@ function MonthlyPriceCheck({ cards, setCards }) {
   }
   function save(c, value) {
     if (!(value > 0)) return;
-    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...cardWithCompValues(x, { [ownTierKey(x)]: value }, null, null), compsCheckedAt: today } : x)));
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...cardWithCompValues(x, { [ownTierKey(x)]: value }, null, "you"), compsCheckedAt: today } : x)));
     setValues((v) => ({ ...v, [c.id]: "" }));
   }
   const pct = (n) => `${n >= 0 ? "+" : ""}${Math.round(n * 100)}%`;
@@ -2066,6 +1952,7 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
       psa9History: card.psa9History,
       psa10History: card.psa10History,
       compsUpdatedAt: card.compsUpdatedAt,
+      priceInfo: card.priceInfo,
       outOf: form.numbered && form.outOf !== "" && form.outOf != null ? Number(form.outOf) : null,
       quantity: Number(form.quantity) || 1,
       actualSellPrice: form.actualSellPrice === "" || form.actualSellPrice == null ? null : Number(form.actualSellPrice),
@@ -2183,7 +2070,7 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
           <div style={{ border: "1px solid #C9A22755", borderRadius: 8, padding: "12px 14px", marginBottom: 16, background: "#C9A2270f" }}>
             <div style={{ fontSize: 11, color: "#C9A227", textTransform: "uppercase", marginBottom: 8, fontWeight: 700 }}>🏷️ At grading</div>
             <div style={{ fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.7 }}>
-              Sent {card.gradingSentDate} via {card.gradingService}. Grading cost of <b>{fmtMoney(card.gradingCostPaid)}</b> is already added to this card's total cost.
+              Sent {card.gradingSentDate} via {card.gradingService}. Grading cost of <b>{fmtMoney(card.gradingCostPaid)}</b> is already added to this card's total cost{card.gradingCostAuto ? " (estimated, so enter the real fee below)" : ""}.
               {card.gradingTurnaroundDays && ` Estimated ${card.gradingDaysElapsed}/${card.gradingTurnaroundDays} days elapsed.`}
               {" "}Full progress tracking is in the Grading Tracker tab.
             </div>
@@ -2207,16 +2094,28 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
               <MiniStat label="Total cost" value={fmtMoney(computed.totalCost)} />
             </div>
 
-            <SectionTitle>Market values (60d avg)</SectionTitle>
+            <GradingCostBox card={card} computed={computed} onUpdate={onUpdate} />
+
+            <SectionTitle>Market values</SectionTitle>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
-              <MiniStat label="Raw" value={computed.rawAvg != null ? fmtMoney(computed.rawAvg) : "—"} />
+              <div>
+                <MiniStat label="Raw" value={computed.rawAvg != null ? fmtMoney(computed.rawAvg) : "—"} />
+                <PriceSourceLine card={card} slot="raw" />
+              </div>
+              <div>
               {computed.psa9Estimate != null ? (
                 <MiniStat label="PSA 9 (estimate)" value={`≈ ${fmtMoney(computed.psa9Estimate)}`} color="#C9A227" />
               ) : (
                 <MiniStat label={gradeSlotLabel(card, "psa9")} value={computed.psa9Avg != null ? fmtMoney(computed.psa9Avg) : "—"} />
               )}
-              <MiniStat label={gradeSlotLabel(card, "psa10")} value={computed.psa10Avg != null ? fmtMoney(computed.psa10Avg) : "—"} />
+                <PriceSourceLine card={card} slot="psa9" estimated={computed.psa9Estimate != null} />
+              </div>
+              <div>
+                <MiniStat label={gradeSlotLabel(card, "psa10")} value={computed.psa10Avg != null ? fmtMoney(computed.psa10Avg) : "—"} />
+                <PriceSourceLine card={card} slot="psa10" />
+              </div>
             </div>
+            <UnconfirmedPrices card={card} onUpdate={onUpdate} />
             {computed.psa9Estimate != null && (
               <div style={{ fontSize: 11.5, color: "#C9A227", border: "1px solid #C9A22755", background: "#C9A2270f", borderRadius: 6, padding: "6px 9px", marginBottom: 10, lineHeight: 1.5 }}>
                 ⚠️ No PSA 9 sales saved, so the grading maths uses an <b>estimate of about {fmtMoney(computed.psa9Estimate)}</b> — roughly 35% of the PSA 10 price (typical for modern cards), and at least a bit above raw. Use 🔄 Update Comps or Enter prices by hand with real PSA 9 sales to replace it.
@@ -2226,13 +2125,13 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
               <div style={{ fontSize: 11.5, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "6px 9px", marginBottom: 10, lineHeight: 1.5 }}>
                 ⚠️ The {card.grade} value ({fmtMoney(valueSlotForGrade(card.grade) === "psa10" ? card.psa10Avg : card.psa9Avg)}) may be another grade's price — it was saved before the app tracked which grade comps were for, or before the card was graded. {/^(sgc|bgs|cgc|tag)/i.test(card.grade) ? `${card.grade.split(" ")[0]} slabs usually sell well under PSA, so ` : ""}the app won't make a buy/sell call until it's confirmed. Use 🔄 Update Comps to get {card.grade} sales, or if you know this is the right price:
                 <div style={{ marginTop: 6 }}>
-                  <button type="button" className="btnSecondary" style={{ fontSize: 11.5, padding: "3px 10px" }} onClick={() => onUpdate({ ...card, compsGrade: card.grade })}>
+                  <button type="button" className="btnSecondary" style={{ fontSize: 11.5, padding: "3px 10px" }} onClick={() => onUpdate({ ...card, compsGrade: card.grade, priceInfo: stampPriceInfo(card, [valueSlotForGrade(card.grade)], "you", new Date().toISOString().slice(0, 10)) })}>
                     ✓ It's the right {card.grade} price
                   </button>
                 </div>
               </div>
             )}
-            {card.status === "Graded" && card.grade && !compsGradeMismatch(card) && ownGradeValue(card) == null && (
+            {card.status === "Graded" && card.grade && !compsGradeMismatch(card) && card[PRICE_SLOT_FIELDS[valueSlotForGrade(card.grade)]] == null && (
               <div style={{ fontSize: 11.5, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "6px 9px", marginBottom: 10, lineHeight: 1.5 }}>
                 ⚠️ No {card.grade} price saved yet, so there's no buy/sell call. Use 🔄 Update Comps (or Enter prices by hand) with {card.grade} sales only — not PSA prices.
               </div>
@@ -2243,6 +2142,11 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
               <TrendSparkline history={card.psa10History} color="#C9A227" />
             </div>
 
+            {card.status === "Raw" && computed.gradeCall === "NO DATA" && (
+              <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 13, color: "#C6CAD4", lineHeight: 1.5 }}>
+                <b>Not enough data to say whether grading pays off.</b> It needs a raw price and a PSA 10 price you can trust. Hobby Card Index only exports the price for the card as it is now, so add PSA 9 and PSA 10 sold prices with 🔄 Update Comps.
+              </div>
+            )}
             {card.status === "Raw" && <GradingChoicesPanel card={card} computed={computed} onUpdate={onUpdate} />}
 
             <SectionTitle>Profitability (GGR = gross gain after cost)</SectionTitle>
@@ -2251,14 +2155,9 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
               <MiniStat label={`${gradeSlotLabel(card, "psa9")} GGR`} value={computed.psa9GGR != null ? fmtMoney(computed.psa9GGR) : "—"} color={computed.psa9GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
               <MiniStat label={`${gradeSlotLabel(card, "psa10")} GGR`} value={computed.psa10GGR != null ? fmtMoney(computed.psa10GGR) : "—"} color={computed.psa10GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
             </div>
-            {computed.psa10Avg == null && computed.psa9Avg != null && (
-              <div style={{ fontSize: 10.5, color: "#C9A227", marginBottom: 8 }}>
-                ⚠️ No PSA 10 comp on record — figures above assume it's worth at least the PSA 9 price, not $0. If pop is genuinely low/zero, a real PSA 10 could be worth meaningfully more than shown.
-              </div>
-            )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
               <MiniStat label="Graded EV (prob-weighted)" value={computed.gradedEV != null ? fmtMoney(computed.gradedEV) : "—"} color={computed.gradedEV >= 0 ? "#4E8B6B" : "#B4472E"} emphasis />
-              <MiniStat label="Grade call" value={computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} emphasis />
+              <MiniStat label="Grade call" value={computed.gradeCall === "NO DATA" ? "Not enough data" : computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} emphasis />
             </div>
 
             <div style={{ display: "flex", gap: 8, marginTop: 16 }}>

@@ -965,7 +965,7 @@ function BuyModal({ onClose, onSave }) {
             />
           )}
           <div style={{ fontSize: 11.5, color: "#6B7180", marginTop: -6, marginBottom: -2 }}>
-            Recent sales — up to 2 each, average used automatically. Fill in whichever tiers you have comps for, or get them from CardSight above.
+            Recent sales — up to 2 each, average used automatically. Fill in whichever tiers you have comps for, or use Update Comps above.
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
             <TierPriceInput label="Raw" sale1={form.rawSale1} sale2={form.rawSale2} onChange1={(v) => setForm({ ...form, rawSale1: v })} onChange2={(v) => setForm({ ...form, rawSale2: v })} />
