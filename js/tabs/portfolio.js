@@ -409,7 +409,7 @@ function CardValuePanel({ card, computed, onUpdate }) {
   const grading = Math.round(((computed.totalCost || 0) - (Number(card.paid) || 0) - ship) * 100) / 100;
   const history = slot ? card[`${slot}History`] : null;
   // Raw cards also show PSA 9 and PSA 10 when there are prices for them. Slabs only their own grade.
-  const psa = card.grade ? [] : ["psa9", "psa10"].filter((s) => card[PRICE_SLOT_FIELDS[s]] != null);
+  const psa = card.grade ? [] : ["psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0);
   return (
     <>
       {psa.length > 0 && (
@@ -460,13 +460,13 @@ function CardValuePanel({ card, computed, onUpdate }) {
 function GradingOutlook({ card, computed, onUpdate }) {
   if (card.status !== "Raw" || card.grade) return null;
   if (computed.gradeCall === "NO DATA") {
-    const old = ["psa9", "psa10"].filter((s) => card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s));
+    const old = ["psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0 && !priceTrusted(card, s));
     const missing = [!priceTrusted(card, "raw") && "raw", !priceTrusted(card, "psa10") && "PSA 10"].filter(Boolean).join(" and a ");
     return (
       <>
         <SectionTitle>Is it worth grading?</SectionTitle>
         <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
-          <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only has a card's price in its current condition, so add PSA prices with Update Comps.
+          <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only prices a card at the grade it's listed as. The import on My Cards can make a file that adds PSA prices, or type them in with Update Comps.
           {old.length > 0 && (
             <details style={{ marginTop: 6 }}>
               <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Checked an old PSA price above? Confirm it</summary>
@@ -849,6 +849,11 @@ function SearchCopyBlock({ card }) {
         <button className="btnSecondary" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12, padding: "6px 12px" }} onClick={copy}>
           {copyState === "copied" ? <Check size={13} /> : <Copy size={13} />} {copyState === "copied" ? "Copied" : "Copy"}
         </button>
+        {hciCardUrl(card) && (
+          <a href={hciCardUrl(card)} target="_blank" rel="noreferrer" className="btnSecondary" style={{ display: "flex", alignItems: "center", fontSize: 12, padding: "6px 12px", textDecoration: "none" }}>
+            Hobby Card Index
+          </a>
+        )}
         <a href={point130Url} target="_blank" rel="noreferrer" className="btnSecondary" style={{ display: "flex", alignItems: "center", fontSize: 12, padding: "6px 12px", textDecoration: "none" }}>
           Search 130 Point
         </a>
