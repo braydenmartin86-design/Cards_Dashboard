@@ -293,6 +293,17 @@ function ownPriceSlot(card) {
 const CONFIDENCE_HIGH = 75;
 const CONFIDENCE_MEDIUM = 50;
 const CROSS_CHECK_DAYS = 150;
+const PAID_CHECK_DAYS = 90;
+
+// What you paid, when it was a real, recent sale of this card in the condition it's in now: not a
+// share of a lot, and not a raw card you've since had graded. Null otherwise.
+function recentPurchase(card) {
+  const paid = Number(card.paid);
+  if (!(paid > 0) || !card.datePurchased || card.fromLot) return null;
+  if (card.grade && (Number(card.gradingCostPaid) > 0 || card.gradingResult || SELF_GRADED_SERVICES.includes(effectiveGradingService(card)))) return null;
+  const days = Math.max(0, Math.round((Date.now() - new Date(card.datePurchased).getTime()) / 86400000));
+  return days <= PAID_CHECK_DAYS ? { paid, days } : null;
+}
 
 function priceConfidence(card) {
   const slot = ownPriceSlot(card);
@@ -316,16 +327,18 @@ function priceConfidence(card) {
   }
 
   let score = 55;
+  let backed = false; // true once a second price agrees, which High needs
   const sales = info.sales;
   add(55, `Starting score for a price from a known source (${known.label}).`);
   const count = sales ? sales.count : 0;
   if (count) {
-    const pts = count >= 5 ? 25 : count >= 3 ? 15 : count === 2 ? 5 : -10;
+    const pts = count >= 5 ? 25 : count >= 3 ? 15 : count === 2 ? 5 : 0;
     score += pts;
     add(pts, count === 1 ? "Based on only 1 sale." : `Based on ${count} sales.`);
     if (count > 1 && sales.low > 0) {
       const spread = sales.high / sales.low;
       const sp = spread <= 1.25 ? 10 : spread <= 1.6 ? 0 : -15;
+      if (sp >= 0) backed = true;
       score += sp;
       add(sp, `Those sales ran from ${fmtMoney(sales.low)} to ${fmtMoney(sales.high)}${sp > 0 ? ", so they agree" : sp < 0 ? ", which is a wide gap" : ""}.`);
     }
@@ -345,6 +358,7 @@ function priceConfidence(card) {
   if (other) {
     const gap = Math.abs(other.value - value) / Math.max(other.value, value);
     const pts = gap <= 0.15 ? 20 : gap <= 0.35 ? 5 : -20;
+    if (pts === 20) backed = true;
     score += pts;
     add(pts, `${PRICE_SOURCES[other.source].label} had it at ${fmtMoney(other.value)}${pts === 20 ? ", which is close" : pts < 0 ? ", which is far off" : ""}.`);
   }
@@ -357,18 +371,48 @@ function priceConfidence(card) {
     score += pts;
     add(pts, `Your older saved price was ${fmtMoney(old.value)}${pts > 0 ? ", which is close" : pts < 0 ? ", which is far off" : ""}.`);
   }
+  const bought = recentPurchase(card);
+  if (bought) {
+    const ratio = Math.max(bought.paid, value) / Math.min(bought.paid, value);
+    const pts = ratio <= 1.25 ? 15 : ratio <= 1.6 ? 5 : ratio > 2 ? -10 : 0;
+    if (pts === 15) backed = true;
+    score += pts;
+    add(pts, `You paid ${fmtMoney(bought.paid)} for it ${bought.days === 0 ? "today" : `${bought.days} day${bought.days === 1 ? "" : "s"} ago`}${pts === 15 ? ", which is close" : pts < 0 ? ", which is far off" : ""}.`);
+  }
+  if (info.source === "hci") {
+    const match = hciMatchQuality(card);
+    if (match === "exact") {
+      score += 5;
+      add(5, "The card number and set line up with Hobby Card Index.");
+    } else if (match === "loose") {
+      score -= 10;
+      add(-10, `The card details don't fully line up with Hobby Card Index (${[card.hciCard.set, card.hciCard.parallel, card.hciCard.number && `#${card.hciCard.number}`].filter(Boolean).join(" · ")}).`);
+    }
+  }
+  const run = Number(card.outOf);
+  if (card.numbered && run > 0 && run <= 99) {
+    const pts = run <= 25 ? -10 : -5;
+    score += pts;
+    add(pts, `Only ${run} made, so it rarely sells.`);
+  }
   if (value < 5) {
     score -= 5;
     add(-5, "Under $5, where one sale can move the price a lot.");
   }
-  const same = comparableHistory(card[`${slot}History`]);
+  // Steadiness across separate checks: three or more over at least 6 weeks count most.
+  const at = (p) => new Date(p.date).getTime();
+  const same = comparableHistory(card[`${slot}History`]).filter((p) => (Date.now() - at(p)) / 86400000 <= 240);
   if (same.length > 1) {
-    const before = Number(same[same.length - 2].value);
+    const vals = same.map((p) => Number(p.value));
+    const swing = Math.max(...vals) / Math.min(...vals);
+    const span = (at(same[same.length - 1]) - at(same[0])) / 86400000;
+    const before = vals[vals.length - 2];
     const change = Math.abs(value - before) / before;
-    const pts = change <= 0.2 ? 5 : change > 0.5 ? -10 : 0;
+    const long = same.length >= 3 && span >= 42;
+    const pts = change > 0.5 || (long && swing > 2) ? -10 : long && swing <= 1.3 ? 10 : span >= 14 && change <= 0.2 ? 5 : 0;
     if (pts) {
       score += pts;
-      add(pts, pts > 0 ? "Steady since the last check." : `Big change since the last check (${fmtMoney(before)}).`);
+      add(pts, pts === 10 ? `Steady over ${same.length} checks.` : pts > 0 ? "Steady since the last check." : change > 0.5 ? `Big change since the last check (${fmtMoney(before)}).` : `It has moved between ${fmtMoney(Math.min(...vals))} and ${fmtMoney(Math.max(...vals))} lately.`);
     }
   }
 
@@ -387,9 +431,13 @@ function priceConfidence(card) {
     ? "The price changed a lot, so check it's the right card and version."
     : days >= 30
     ? "Refresh it with a new import or recent sold listings."
-    : count >= 3 || (other && score >= CONFIDENCE_HIGH)
-    ? null
-    : "To raise it, add 3 or more recent sales with Update Comps.";
+    : !backed
+    ? "To reach High, find a recent sold price and save it with Update Comps."
+    : null;
+  if (!backed && score >= CONFIDENCE_HIGH) {
+    add(0, "Held at Medium until a second price backs it up.");
+    score = CONFIDENCE_HIGH - 1;
+  }
   return finish(score, tip);
 }
 
@@ -1167,13 +1215,13 @@ function avgOfSales(a, b) {
   return (va + vb) / 2;
 }
 
-// Adds a price-history point. Re-saving the same value from the same source adds nothing, so
-// unchanged prices don't fill the trend with duplicates.
+// Adds a price-history point. Re-saving the same value from the same source within two weeks adds
+// nothing; after that it's a new check, and shows the price held steady.
 function appendHistoryIfChanged(history, newVal, dateStr, source) {
   const h = history || [];
   if (newVal == null) return h;
   const last = h[h.length - 1];
-  if (last && Number(last.value) === Number(newVal) && last.source === source) return h;
+  if (last && Number(last.value) === Number(newVal) && last.source === source && (new Date(dateStr) - new Date(last.date)) / 86400000 < 14) return h;
   return [...h, { date: dateStr, value: newVal, source }];
 }
 
