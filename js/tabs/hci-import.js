@@ -69,9 +69,8 @@ function parseHciExport(text) {
 
 // ===== PSA price checks =====
 // The export only prices a card at the grade it's listed as. To get PSA 9 and PSA 10 prices for a
-// raw card, it's added to Hobby Card Index twice more at those grades (cost 0). Those extra rows
-// are recognised here and their prices go onto the raw card.
-const PSA_CHECK_NOTE = "PSA price check";
+// raw card, someone may list it there again at those grades (cost 0). Those extra rows are
+// recognised here, and their prices go onto the raw card instead of being offered as new cards.
 const PSA_CHECK_SLOTS = { "psa 9": "psa9", "psa 10": "psa10" };
 
 // Unmarked rows count too when they cost nothing, share a Card ID with a raw row and aren't a slab
@@ -90,29 +89,18 @@ function splitPsaChecks(rows, items, rate) {
   };
 }
 
-// CSV for Hobby Card Index's import: each raw row again as a PSA 9 and a PSA 10.
-function psaCheckCsv(rows) {
-  const category = (r) => ({ NBA: "Basketball", WNBA: "Basketball", NFL: "Football", MLB: "Baseball", "Pokémon": "Pokemon", MMA: "MMA", Soccer: "Soccer", WWE: "Wrestling" }[hciSport(r.category)] || r.category);
-  const cell = (v) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? ""));
-  const head = ["Card Name", "Player", "Year", "Brand", "Set", "Card Number", "Parallel", "Numbered To", "Grade", "Category", "Purchase Price", "Quantity", "Notes", "Tags", "Card ID"];
-  const fullName = (r) => (r.name.includes(r.year) && r.name.includes(r.number) ? r.name : [hciCardText(r), r.player, r.number && `#${r.number}`].filter(Boolean).join(" "));
-  const lines = rows.flatMap((r) => ["PSA 9", "PSA 10"].map((g) => [fullName(r), r.player, r.year, r.brand, r.set, r.number, r.parallel, r.printRun || "", g, category(r), "0.00", 1, PSA_CHECK_NOTE, "price check", r.cardId]));
-  return [head, ...lines].map((l) => l.map(cell).join(",")).join("\r\n");
-}
-function downloadCsv(name, text) {
-  const url = URL.createObjectURL(new Blob([text], { type: "text/csv" }));
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = name;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-// The card's own page, once an import has linked it. Only the site's numeric IDs have one.
-function hciCardUrl(card) {
-  const id = String((card && card.hciKey) || "").split("|")[0];
-  return /^\d+$/.test(id) ? `https://hobbycardindex.com/cards/${id}` : null;
+// Opens Hobby Card Index with the card's name copied, ready to paste into its search. The Card ID in
+// the export isn't a page address (it opens a different card), so there's no direct link.
+function HciSearchLink({ card, className, style, children }) {
+  const [copied, setCopied] = useState(false);
+  const h = card.hciCard || {};
+  const number = h.number || String(card.cardNum || "").replace(/^#/, "");
+  const text = [card.player, h.set || card.card, h.parallel && !/^base$/i.test(h.parallel) ? h.parallel : "", number].filter(Boolean).join(" ").replace(/\s+/g, " ");
+  return (
+    <a href="https://hobbycardindex.com/" target="_blank" rel="noopener noreferrer" title={`Copies "${text}" and opens Hobby Card Index`} className={className} style={style} onClick={() => { copyToClipboard(text).then((ok) => setCopied(ok !== false)); }}>
+      {copied ? "Name copied, paste it there" : children}
+    </a>
+  );
 }
 
 function hciGrade(g) {
@@ -390,11 +378,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
       }) : [];
       return { ...m, plan, psa, fixes: m.item ? hciDetailFixes(row, m.item.card, m.sure) : [] };
     });
-    // Raw cards with no PSA prices coming in yet, for the price-check file.
-    const have = new Set(checks.map((r) => r.cardId));
-    const unchecked = lines.filter((l) => l.item && l.row.grade === "raw" && l.row.cardId && !have.has(l.row.cardId) && l.item.card.status === "Raw");
-    const worth = unchecked.filter((l) => l.plan.aud != null && psaCheckWorthIt({ ...l.item.card, rawAvg: l.plan.aud }));
-    return { lines, unused: base.unusedItems, lost, unchecked, worth };
+    return { lines, unused: base.unusedItems, lost };
   }, [file, picked, items, rate, cards, pokemonCards]);
 
   const isTicked = (l) => ticks[l.row.index] ?? l.plan.ticked;
@@ -475,7 +459,6 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
   const fixCount = withFixes.reduce((n, l) => n + fixesFor(l).length, 0);
   const shown = result ? (filter === "review" ? review : filter === "details" ? withFixes : result.lines) : [];
   const psaCount = result ? result.lines.reduce((n, l) => n + psaFor(l).length, 0) : 0;
-  const makeCheckFile = (lines) => downloadCsv("hci-psa-price-check.csv", psaCheckCsv(lines.map((l) => l.row)));
   const setFixes = (on) => setFixTicks(Object.fromEntries(withFixes.flatMap((l) => l.fixes.map((f) => [`${l.row.index}:${f.field}`, on]))));
   const cardLabel = (c) => [c.player, c.card, c.cardNum, c.grade].filter(Boolean).join(" · ");
 
@@ -578,15 +561,6 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
           {result.lost.length > 0 && (
             <div style={{ fontSize: 12.5, color: "#D9A55B", marginTop: 8, lineHeight: 1.6 }}>
               These PSA price checks are linked to a different card than your raw one, so they were skipped: {result.lost.map((r) => `${r.player} ${r.grade.toUpperCase()}`).join(", ")}. Fix the card they're linked to in Hobby Card Index.
-            </div>
-          )}
-          {result.unchecked.length > 0 && (
-            <div style={{ fontSize: 12.5, color: "#C6CAD4", marginTop: 10, padding: "10px 12px", border: "1px solid #2C303B", borderRadius: 8, lineHeight: 1.6 }}>
-              <b>Want PSA 9 and 10 prices too?</b> Download this file and import it into Hobby Card Index. It adds each raw card again as a PSA 9 and PSA 10 at $0 cost, so your next export has those prices. Your collection total there will go up, because it counts them as cards you own.
-              <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
-                {result.worth.length > 0 && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => makeCheckFile(result.worth)}>{result.worth.length} card{result.worth.length === 1 ? "" : "s"} worth checking</button>}
-                {result.unchecked.length > result.worth.length && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} onClick={() => makeCheckFile(result.unchecked)}>All {result.unchecked.length} raw cards</button>}
-              </div>
             </div>
           )}
           {result.unused.length > 0 && (

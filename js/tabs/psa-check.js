@@ -60,7 +60,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
       {open && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 12.5, color: "#8B90A0", lineHeight: 1.6, marginBottom: 8 }}>
-            Look up each card's PSA 9 and PSA 10 prices and type them in. PSA 9 can be left blank. A card is listed if a PSA 10 at about {PSA_CHECK_MULTIPLE} times its raw price would cover the grading fee. To skip the typing, use the PSA file offered when you import from Hobby Card Index.
+            Look up each card's PSA 9 and PSA 10 prices and type them in. PSA 9 can be left blank. A card is listed if a PSA 10 at about {PSA_CHECK_MULTIPLE} times its raw price would cover the grading fee. The quickest way is to open the card from your own collection on Hobby Card Index. Its page shows both prices. The link beside each card copies its name so you can search for it instead.
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 6 }}>
             <Field label="Prices from">
@@ -98,7 +98,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
                 <span style={{ flex: "1 1 240px", minWidth: 0 }}>
                   <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>{c.card} {c.cardNum} · raw {fmtMoney(c.rawAvg)}</span>
                 </span>
-                {hciCardUrl(c) && <a href={hciCardUrl(c)} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: "#2FA89A" }}>Hobby Card Index</a>}
+                <HciSearchLink card={c} style={{ fontSize: 12, color: "#2FA89A" }}>Hobby Card Index</HciSearchLink>
                 <a href={ebaySoldUrl(`${text} PSA 10`)} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: "#2FA89A" }}>eBay sold</a>
                 <input type="number" min="0" step="0.01" aria-label={`PSA 9 price for ${c.player}`} placeholder={`PSA 9 ${sign}`} value={v.psa9 || ""} onChange={(e) => set(c.id, "psa9", e.target.value)} onKeyDown={onKey} style={input} />
                 <input type="number" min="0" step="0.01" aria-label={`PSA 10 price for ${c.player}`} placeholder={`PSA 10 ${sign}`} value={v.psa10 || ""} onChange={(e) => set(c.id, "psa10", e.target.value)} onKeyDown={onKey} style={input} />
