@@ -334,7 +334,7 @@ function PriceSourceLine({ card, slot, estimated = false }) {
   if (card[PRICE_SLOT_FIELDS[slot]] == null) return null;
   const info = priceInfoFor(card, slot);
   const known = info && PRICE_SOURCES[info.source];
-  if (!known) return <div style={{ ...base, color: "#D9822B" }}>Source unknown</div>;
+  if (!known) return <div style={{ ...base, color: "#D9822B" }}>Old price, not used</div>;
   return <div style={{ ...base, color: info.source === "ai" ? "#D9822B" : "#8B90A0" }}>{known.label} · {shortPriceDate(info.date)}</div>;
 }
 
@@ -408,15 +408,27 @@ function CardValuePanel({ card, computed, onUpdate }) {
   const ship = (Number(card.shipping) || 0) + (Number(computed.holdingCost ?? card.holdingCost) || 0);
   const grading = Math.round(((computed.totalCost || 0) - (Number(card.paid) || 0) - ship) * 100) / 100;
   const history = slot ? card[`${slot}History`] : null;
+  // Raw cards also show PSA 9 and PSA 10 when there are prices for them. Slabs only their own grade.
+  const psa = card.grade ? [] : ["psa9", "psa10"].filter((s) => card[PRICE_SLOT_FIELDS[s]] != null);
   return (
     <>
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, alignItems: "start" }}>
-        <div>
+      {psa.length > 0 && (
+        <div style={{ display: "grid", gridTemplateColumns: `repeat(${psa.length + 1}, 1fr)`, gap: 8, alignItems: "start", marginBottom: 8 }}>
+          {["raw", ...psa].map((s) => (
+            <div key={s}>
+              <MiniStat emphasis label={`${gradeSlotLabel(card, s)} value`} value={card[PRICE_SLOT_FIELDS[s]] != null ? fmtMoney(card[PRICE_SLOT_FIELDS[s]]) : "—"} color={card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s) ? "#8B90A0" : undefined} />
+              <PriceSourceLine card={card} slot={s} />
+            </div>
+          ))}
+        </div>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: psa.length ? "1fr 1fr" : "1fr 1fr 1fr", gap: 8, alignItems: "start" }}>
+        {!psa.length && <div>
           <MiniStat label={`${label} value`} value={value != null ? fmtMoney(value) : "—"} emphasis />
           {slot && <PriceSourceLine card={card} slot={slot} />}
-        </div>
+        </div>}
         <MiniStat emphasis label="Total cost" value={`${computed.gradingCostEstimated ? "≈ " : ""}${fmtMoney(computed.totalCost)}`} />
-        <MiniStat emphasis label="Profit if sold" value={profit != null ? fmtMoney(profit) : "—"} color={profit == null ? "#8B90A0" : profit >= 0 ? "#4E8B6B" : "#B4472E"} />
+        <MiniStat emphasis label={psa.length ? "Profit if sold raw" : "Profit if sold"} value={profit != null ? fmtMoney(profit) : "—"} color={profit == null ? "#8B90A0" : profit >= 0 ? "#4E8B6B" : "#B4472E"} />
       </div>
       <div style={{ fontSize: 11.5, color: "#8B90A0", margin: "8px 0 12px", lineHeight: 1.5 }}>
         Cost: {fmtMoney(card.paid)} paid{ship > 0 ? ` + ${fmtMoney(ship)} shipping and holding` : ""}{grading > 0.01 ? ` + ${computed.gradingCostEstimated ? "about " : ""}${fmtMoney(grading)} grading` : ""}.{profit != null ? " Profit is after selling fees." : ""}
@@ -457,7 +469,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
           <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only has a card's price in its current condition, so add PSA prices with Update Comps.
           {old.length > 0 && (
             <details style={{ marginTop: 6 }}>
-              <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Old PSA prices, not used</summary>
+              <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Checked an old PSA price above? Confirm it</summary>
               <div style={{ marginTop: 6, display: "flex", gap: 8, flexWrap: "wrap" }}>
                 {old.map((s) => <ConfirmPriceButton key={s} card={card} slot={s} onUpdate={onUpdate} />)}
               </div>
@@ -467,25 +479,17 @@ function GradingOutlook({ card, computed, onUpdate }) {
       </>
     );
   }
-  const tile = (slot, value, ggr, estimated) => (
-    <div style={{ background: "#14161C", border: "1px solid #24272F", borderRadius: 8, padding: "10px 12px" }}>
-      <div style={{ fontSize: 11, color: "#8B90A0", marginBottom: 3 }}>If it gets a {slot === "psa9" ? "PSA 9" : "PSA 10"}</div>
-      <div className="oswald" style={{ fontSize: 15, fontWeight: 600, color: estimated ? "#C9A227" : "#EDEAE1" }}>{value != null ? `${estimated ? "≈ " : ""}${fmtMoney(value)}` : "—"}</div>
-      {ggr != null && <div style={{ fontSize: 12, color: ggr >= 0 ? "#4E8B6B" : "#D9705A" }}>{fmtMoney(ggr)} profit</div>}
-      <PriceSourceLine card={card} slot={slot} estimated={estimated} />
-    </div>
-  );
   const est = computed.psa9Estimate != null;
   return (
     <>
       <SectionTitle>Is it worth grading?</SectionTitle>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-        {tile("psa9", est ? computed.psa9Estimate : computed.psa9Avg, computed.psa9GGR, est)}
-        {tile("psa10", computed.psa10Avg, computed.psa10GGR, false)}
+        <MiniStat label={est ? "Profit as a PSA 9 (guess)" : "Profit as a PSA 9"} value={computed.psa9GGR != null ? fmtMoney(computed.psa9GGR) : "—"} color={computed.psa9GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
+        <MiniStat label="Profit as a PSA 10" value={computed.psa10GGR != null ? fmtMoney(computed.psa10GGR) : "—"} color={computed.psa10GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
         <MiniStat label="Average result" value={computed.gradedEV != null ? fmtMoney(computed.gradedEV) : "—"} color={computed.gradedEV >= 0 ? "#4E8B6B" : "#B4472E"} />
         <MiniStat label="Grade it?" value={computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} />
       </div>
-      {est && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>The PSA 9 price is a guess: about 35% of the PSA 10 price. Add real PSA 9 sales with Update Comps to replace it.</div>}
+      {est && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>The PSA 9 price is a guess of {fmtMoney(computed.psa9Estimate)}: about 35% of the PSA 10 price. Add real PSA 9 sales with Update Comps to replace it.</div>}
       <GradingChoicesPanel card={card} computed={computed} onUpdate={onUpdate} />
     </>
   );

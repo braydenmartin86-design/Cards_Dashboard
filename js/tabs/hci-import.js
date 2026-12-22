@@ -50,6 +50,9 @@ function parseHciExport(text) {
       key: `${r["Card ID"] || [name, r.Player, r.Year, r.Brand].join("|")}|${hciGrade(r.Grade)}`.toLowerCase(),
       player: r.Player || name,
       year: (r.Year || "").slice(0, 4),
+      brand: r.Brand || "",
+      category: r.Category || "",
+      printRun: Number((String(r["Serial #"] || "").match(/(\d+)\s*$/) || [])[1]) || null,
       set: r.Set || name,
       number: number.replace(/^#/, ""),
       parallel: r.Parallel || (name.match(/\[([^\]]+)\]/) || [])[1] || "",
@@ -182,8 +185,113 @@ function hciPlan(match, rate) {
   return { ...plan, status: "ok", ticked: true, note: "" };
 }
 
+function hciCardInfo(row) {
+  return { number: row.number || "", set: row.set || "", parallel: row.parallel || "" };
+}
 function applyHciPrice(card, match, plan, date) {
-  return { ...cardWithCompValues(card, { [plan.slot]: plan.aud }, null, "hci", date), hciKey: match.row.key, hciCard: { number: match.row.number || "", set: match.row.set || "", parallel: match.row.parallel || "" } };
+  return { ...cardWithCompValues(card, { [plan.slot]: plan.aud }, null, "hci", date), hciKey: match.row.key, hciCard: hciCardInfo(match.row) };
+}
+
+// "Basketball Cards 2023 Panini Select" -> "Panini Select".
+function hciSetName(row) {
+  return String(row.set || "").replace(/^(basketball|football|baseball|hockey|soccer|ufc|mma|wnba) cards (\d{4}\s+)?/i, "").replace(/\s+/g, " ").trim();
+}
+// Card text the way the app writes it: "2023 Panini Spectra Infrared Interstellar".
+// Keeps the season you wrote ("2019-20") when it starts in the same year.
+function hciCardText(row, current) {
+  const season = (String(current || "").match(/\b(?:19|20)\d{2}[-–/]\d{2,4}\b/) || [])[0];
+  const year = season && season.startsWith(row.year) ? season : row.year;
+  const set = hciSetName(row);
+  const known = hciWords(set);
+  const version = /^base$/i.test(row.parallel) || (row.parallel && hciWords(row.parallel).every((w) => known.includes(w))) ? "" : row.parallel;
+  const brand = row.brand && !normalizeCardText(set).includes(normalizeCardText(row.brand)) ? row.brand : "";
+  return [set.startsWith(row.year) ? "" : year, brand, set, version].filter(Boolean).join(" ");
+}
+
+// Where a card's details differ from Hobby Card Index: [{ field, from, to, ticked }]. Filling in
+// something that's missing is ticked for you; changing what you wrote never is.
+function hciDetailFixes(row, card, sure) {
+  const fixes = [];
+  const text = String(card.card || "").trim();
+  const mine = hciWords(text);
+  const theirs = [...new Set(hciWords(`${hciSetName(row)} ${row.parallel}`))].filter((w) => !/^\d+$/.test(w));
+  // Words sellers leave out all the time, so a card missing only these isn't worth renaming.
+  const minor = ["donruss", "ufc", "refractor", "prizm", "prospect", "prospects"];
+  const missing = theirs.filter((w) => !(text && minor.includes(w)) && !mine.some((v) => hciSameWord(w, v)));
+  if (missing.length) fixes.push({ field: "name", label: "Set and version", from: text, to: hciCardText(row, text), ticked: Boolean(sure && !text) });
+  const year = (text.match(/\b(?:19|20)\d{2}\b/) || [])[0];
+  if (row.year && text && year !== row.year) fixes.push({ field: "year", label: "Year", from: year || "", to: row.year, ticked: Boolean(sure && !year) });
+  // A number only the saved comp search knows still counts as missing from the card itself.
+  const number = card.cardNum || /#\s*[A-Za-z0-9]/.test(text) ? hciCardNumber(card) : "";
+  if (row.number && hciNumber(row.number) !== number) fixes.push({ field: "number", label: "Card number", from: number ? card.cardNum || (text.match(/#\s*[A-Za-z0-9-]+/) || [])[0] || "" : "", to: `#${row.number}`, ticked: Boolean(sure && !number) });
+  return fixes;
+}
+
+function applyHciDetails(card, row, fixes) {
+  const out = { ...card, hciCard: hciCardInfo(row) };
+  const search = card.compSearch ? { ...card.compSearch } : null;
+  const has = (f) => fixes.some((x) => x.field === f);
+  if (has("name")) {
+    out.card = hciCardText(row, card.card);
+    if (search) Object.assign(search, { year: row.year || search.year, set_name: hciSetName(row), parallel_or_variant: row.parallel || "Base" });
+  }
+  if (has("year")) {
+    const text = String(out.card || "");
+    out.card = /\b(?:19|20)\d{2}\b/.test(text) ? text.replace(/\b(?:19|20)\d{2}(?:[-–/]\d{2,4})?\b/, row.year) : `${row.year} ${text}`.trim();
+    if (search) search.year = row.year;
+  }
+  if (has("number")) {
+    out.cardNum = `#${row.number}`;
+    out.card = String(out.card || "").replace(/\s*#\s*[A-Za-z0-9-]+/, "").trim();
+    if (search) search.card_number = row.number;
+  }
+  if (search) out.compSearch = search;
+  return out;
+}
+
+function hciSport(category) {
+  const c = String(category || "").toLowerCase();
+  if (/pok/.test(c)) return "Pokémon";
+  if (/wnba/.test(c)) return "WNBA";
+  if (/basketball/.test(c)) return "NBA";
+  if (/baseball/.test(c)) return "MLB";
+  if (/soccer/.test(c)) return "Soccer";
+  if (/football/.test(c)) return "NFL";
+  if (/ufc|mma/.test(c)) return "MMA";
+  if (/wwe|wrestling/.test(c)) return "WWE";
+  return "Other";
+}
+
+// A new app card from an export row. The cost in Hobby Card Index is one figure, so it all goes in
+// Paid and no holding fee is added on top.
+function hciNewCard(row, extra, plan, date) {
+  const grade = row.grade === "raw" ? null : row.grade.toUpperCase();
+  const card = {
+    id: crypto.randomUUID(),
+    player: row.player,
+    card: hciCardText(row),
+    cardNum: row.number ? `#${row.number}` : "",
+    sport: hciSport(row.category),
+    location: extra.location || "In Hand",
+    rookie: false,
+    numbered: Boolean(row.printRun),
+    outOf: row.printRun,
+    quantity: row.quantity || 1,
+    shipMyCards: "No",
+    status: grade ? "Graded" : "Raw",
+    grade,
+    paid: Number(extra.paid) || 0,
+    shipping: 0,
+    feesPct: 0.137,
+    gradingService: grade ? "Bought Graded" : "PSA via Australia",
+    psa10Prob: 0.35,
+    psa9Prob: 0.45,
+    actualSellPrice: null,
+    datePurchased: extra.date || null,
+    hciKey: row.key,
+    hciCard: hciCardInfo(row),
+  };
+  return plan.aud != null ? applyHciPrice(card, { row }, plan, date) : card;
 }
 
 function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
@@ -193,6 +301,8 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
   const [picked, setPicked] = useState({}); // row index -> card id chosen by hand
   const [done, setDone] = useState(null);
   const [filter, setFilter] = useState("review");
+  const [fixTicks, setFixTicks] = useState({}); // "row:field" -> true/false
+  const [extras, setExtras] = useState({}); // row index -> { paid, date, location } for new cards
   const rate = currentUsdToAudRate();
 
   const items = useMemo(
@@ -208,14 +318,28 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
     const chosen = new Set(Object.values(picked).filter(Boolean));
     const base = matchHciRows(file.rows.filter((r) => !picked[r.index]), items.filter((i) => !chosen.has(i.id)), rate);
     const byIndex = new Map(base.matches.map((m) => [m.row.index, m]));
+    const sold = [...cards, ...pokemonCards].filter((c) => c.status === "Sold" && c.player).map((c) => ({ card: c, cost: Number(c.paid) || 0 }));
     const lines = file.rows.map((row) => {
+      if (picked[row.index] === "__new" || picked[row.index] === "__none") {
+        const isNew = picked[row.index] === "__new";
+        const aud = row.valueUsd == null ? null : Math.round(row.valueUsd * rate * 100) / 100;
+        return { row, item: null, isNew, fixes: [], plan: { status: isNew ? "new" : "unmatched", slot: row.grade === "raw" ? "raw" : valueSlotForGrade(row.grade), aud, ticked: false, note: isNew ? "Will be added as a new card" : "Left out" } };
+      }
       const m = picked[row.index] ? { row, item: items.find((i) => i.id === picked[row.index]) || null, score: 0, sure: true, byHand: true } : byIndex.get(row.index);
-      return { ...m, plan: hciPlan(m, rate) };
+      const plan = hciPlan(m, rate);
+      if (!m.item) {
+        const was = sold.find((s) => (hciScore(row, s, rate) || 0) >= HCI_SURE);
+        plan.note = was ? "Looks like a card you've already sold" : "Not in CardFlip EV yet. Add it, or choose the card it belongs to.";
+      }
+      return { ...m, plan, fixes: m.item ? hciDetailFixes(row, m.item.card, m.sure) : [] };
     });
     return { lines, unused: base.unusedItems };
-  }, [file, picked, items, rate]);
+  }, [file, picked, items, rate, cards, pokemonCards]);
 
   const isTicked = (l) => ticks[l.row.index] ?? l.plan.ticked;
+  const isFixed = (l, f) => fixTicks[`${l.row.index}:${f.field}`] ?? f.ticked;
+  const fixesFor = (l) => l.fixes.filter((f) => isFixed(l, f));
+  const extraFor = (l) => ({ paid: l.row.costUsd != null ? String(Math.round(l.row.costUsd * rate * 100) / 100) : "", date: "", location: "In Hand", ...(extras[l.row.index] || {}) });
   const canImport = (l) => l.item && l.plan.aud != null;
 
   function read(f) {
@@ -230,6 +354,8 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
         const named = (f.name.match(/20\d{2}-\d{2}-\d{2}/) || [])[0];
         setTicks({});
         setPicked({});
+        setFixTicks({});
+        setExtras({});
         setFilter("review");
         setFile({ name: f.name, date: named && named <= today ? named : today, rows: parseHciExport(e.target.result) });
       } catch (err) {
@@ -241,29 +367,48 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
   }
 
   function save() {
-    const chosen = result.lines.filter((l) => canImport(l) && isTicked(l));
+    const priced = new Set(result.lines.filter((l) => canImport(l) && isTicked(l)));
+    const chosen = result.lines.filter((l) => l.item && (priced.has(l) || fixesFor(l).length));
     const patch = (src) => new Map(chosen.filter((l) => l.item.src === src).map((l) => [l.item.id, l]));
     const sports = patch("cards");
     const pkmn = patch("pokemon");
     const before = { cards: cards.filter((c) => sports.has(c.id)), pokemon: pokemonCards.filter((c) => pkmn.has(c.id)) };
-    const run = (map) => (prev) => prev.map((c) => (map.has(c.id) ? applyHciPrice(c, map.get(c.id), map.get(c.id).plan, file.date) : c));
-    if (sports.size) setCards(run(sports));
-    if (pkmn.size) setPokemonCards(run(pkmn));
-    setDone({ count: chosen.length, before });
+    const change = (c, l) => {
+      const fixes = fixesFor(l);
+      const next = fixes.length ? applyHciDetails(c, l.row, fixes) : c;
+      return priced.has(l) ? applyHciPrice(next, l, l.plan, file.date) : next;
+    };
+    const added = result.lines.filter((l) => l.isNew).map((l) => hciNewCard(l.row, extraFor(l), l.plan, file.date));
+    const isPkmn = (c) => c.sport === "Pokémon";
+    const run = (map, extra) => (prev) => [...extra, ...prev.map((c) => (map.has(c.id) ? change(c, map.get(c.id)) : c))];
+    if (sports.size || added.some((c) => !isPkmn(c))) setCards(run(sports, added.filter((c) => !isPkmn(c))));
+    if (pkmn.size || added.some(isPkmn)) setPokemonCards(run(pkmn, added.filter(isPkmn)));
+    setDone({ text: summary(priced.size, chosen.reduce((n, l) => n + fixesFor(l).length, 0), added.length), before, addedIds: added.map((c) => c.id) });
     setFile(null);
   }
 
   function undo() {
-    const back = (list) => (prev) => prev.map((c) => list.find((b) => b.id === c.id) || c);
+    const back = (list) => (prev) => prev.filter((c) => !done.addedIds.includes(c.id)).map((c) => list.find((b) => b.id === c.id) || c);
     setCards(back(done.before.cards));
     setPokemonCards(back(done.before.pokemon));
     setDone(null);
   }
 
+  // "86 prices, 12 details and 1 new card"
+  function summary(prices, details, news) {
+    const n = (k, one) => (k ? `${k} ${one}${k === 1 ? "" : "s"}` : null);
+    const parts = [n(prices, "price"), n(details, "detail"), n(news, "new card")].filter(Boolean);
+    return parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts[parts.length - 1]}` : parts[0] || "nothing";
+  }
+
   const box = { marginTop: 16, border: "1px solid #2C303B", borderRadius: 10, padding: "12px 14px", background: "#191B22" };
   const ready = result ? result.lines.filter((l) => canImport(l) && isTicked(l)) : [];
   const review = result ? result.lines.filter((l) => l.plan.status !== "ok" || l.plan.note) : [];
-  const shown = result ? (filter === "review" ? review : result.lines) : [];
+  const withFixes = result ? result.lines.filter((l) => l.fixes.length) : [];
+  const newCount = result ? result.lines.filter((l) => l.isNew).length : 0;
+  const fixCount = withFixes.reduce((n, l) => n + fixesFor(l).length, 0);
+  const shown = result ? (filter === "review" ? review : filter === "details" ? withFixes : result.lines) : [];
+  const setFixes = (on) => setFixTicks(Object.fromEntries(withFixes.flatMap((l) => l.fixes.map((f) => [`${l.row.index}:${f.field}`, on]))));
   const cardLabel = (c) => [c.player, c.card, c.cardNum, c.grade].filter(Boolean).join(" · ");
 
   return (
@@ -280,7 +425,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
       {error && <div role="alert" style={{ fontSize: 12.5, color: "#E0765F", marginTop: 8 }}>{error}</div>}
       {done && (
         <div role="status" style={{ fontSize: 12.5, color: "#6FB08D", marginTop: 8, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-          Updated {done.count} price{done.count === 1 ? "" : "s"}.
+          Saved {done.text}.
           <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "4px 10px" }} onClick={undo}>Undo</button>
         </div>
       )}
@@ -293,21 +438,28 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
           <div style={{ display: "flex", gap: 8, margin: "10px 0", flexWrap: "wrap", alignItems: "center" }}>
             <button type="button" className={`filterBtn${filter === "review" ? " active" : ""}`} aria-pressed={filter === "review"} style={{ fontSize: 12, padding: "6px 12px", borderColor: filter === "review" ? "#C9A227" : undefined }} onClick={() => setFilter("review")}>Worth a look ({review.length})</button>
             <button type="button" className={`filterBtn${filter === "all" ? " active" : ""}`} aria-pressed={filter === "all"} style={{ fontSize: 12, padding: "6px 12px", borderColor: filter === "all" ? "#C9A227" : undefined }} onClick={() => setFilter("all")}>All ({result.lines.length})</button>
+            {withFixes.length > 0 && <button type="button" className={`filterBtn${filter === "details" ? " active" : ""}`} aria-pressed={filter === "details"} style={{ fontSize: 12, padding: "6px 12px", borderColor: filter === "details" ? "#C9A227" : undefined }} onClick={() => setFilter("details")}>Card details ({withFixes.length})</button>}
             <span style={{ marginLeft: "auto", display: "flex", gap: 8 }}>
-              <button type="button" className="btnPrimary" style={{ fontSize: 13, padding: "8px 14px" }} disabled={!ready.length} onClick={save}>Update {ready.length} price{ready.length === 1 ? "" : "s"}</button>
+              <button type="button" className="btnPrimary" style={{ fontSize: 13, padding: "8px 14px" }} disabled={!ready.length && !fixCount && !newCount} onClick={save}>Save {summary(ready.length, fixCount, newCount)}</button>
               <button type="button" className="btnSecondary" style={{ fontSize: 13, padding: "8px 14px" }} onClick={() => setFile(null)}>Cancel</button>
             </span>
           </div>
 
+          {filter === "details" && (
+            <div style={{ fontSize: 12.5, color: "#8B90A0", marginBottom: 10, lineHeight: 1.6 }}>
+              Your details on the left, Hobby Card Index on the right. Missing ones are ticked for you. Check the rest against the card itself.{" "}
+              <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "3px 9px" }} onClick={() => setFixes(false)}>Untick all details</button>
+            </div>
+          )}
           <div style={{ maxHeight: 460, overflowY: "auto", borderTop: "1px solid #24272F" }}>
             {!shown.length && <div style={{ fontSize: 12.5, color: "#8B90A0", padding: "10px 0" }}>Nothing needs a second look.</div>}
             {shown.map((l) => {
               const { row, item, plan } = l;
-              const pickable = !item || l.byHand || plan.note === "Check this is the same card";
+              const pickable = !item || l.isNew || l.byHand || plan.note === "Check this is the same card";
               const change = plan.old && plan.aud != null ? (plan.aud - plan.old) / plan.old : null;
               return (
                 <div key={row.index} style={{ display: "flex", gap: 10, alignItems: "flex-start", flexWrap: "wrap", padding: "9px 0", borderBottom: "1px solid #24272F", fontSize: 12.5 }}>
-                  <input type="checkbox" aria-label={`Update ${row.player}`} disabled={!canImport(l)} checked={Boolean(canImport(l) && isTicked(l))} onChange={(e) => setTicks({ ...ticks, [row.index]: e.target.checked })} style={{ width: 16, height: 16, margin: "2px 0 0", flexShrink: 0 }} />
+                  <input type="checkbox" aria-label={`Update ${row.player}`} disabled={!canImport(l)} checked={Boolean(l.isNew || (canImport(l) && isTicked(l)))} onChange={(e) => setTicks({ ...ticks, [row.index]: e.target.checked })} style={{ width: 16, height: 16, margin: "2px 0 0", flexShrink: 0 }} />
                   <div style={{ flex: "1 1 260px", minWidth: 0 }}>
                     <div style={{ fontWeight: 600, color: "#EDEAE1" }}>
                       {row.player} <span style={{ fontWeight: 400, color: "#8B90A0" }}>{[row.year, row.set.replace(/^(basketball|football|baseball) cards \d{4} /i, ""), row.parallel, row.number && `#${row.number}`, row.grade !== "raw" && row.grade.toUpperCase()].filter(Boolean).join(" · ")}</span>
@@ -315,11 +467,30 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
                     {item && <div style={{ color: "#8B90A0" }}>Your card: {cardLabel(item.card)}</div>}
                     {plan.note && <div style={{ color: plan.status === "ok" ? "#8B90A0" : "#D9A55B" }}>{plan.note}</div>}
                     {pickable && (
-                      <select aria-label={`Card for ${row.player}`} value={item ? item.id : ""} onChange={(e) => { setPicked({ ...picked, [row.index]: e.target.value || undefined }); setTicks({ ...ticks, [row.index]: undefined }); }} style={{ marginTop: 5, fontSize: 12, padding: "5px 8px", maxWidth: 420 }}>
-                        <option value="">Not one of my cards</option>
+                      <select aria-label={`Card for ${row.player}`} value={item ? item.id : picked[row.index] || ""} onChange={(e) => { setPicked({ ...picked, [row.index]: e.target.value || undefined }); setTicks({ ...ticks, [row.index]: undefined }); setFixTicks(Object.fromEntries(Object.entries(fixTicks).filter(([k]) => !k.startsWith(`${row.index}:`)))); }} style={{ marginTop: 5, fontSize: 12, padding: "5px 8px", maxWidth: 420 }}>
+                        {!item && <option value="">Choose…</option>}
+                        <option value="__new">+ Add as a new card</option>
+                        <option value="__none">Leave it out</option>
                         {(item ? [item] : []).concat(result.unused).map((i) => <option key={i.id} value={i.id}>{cardLabel(i.card)}</option>)}
                       </select>
                     )}
+                    {l.isNew && (
+                      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+                        <Field label="Cost each (A$)"><input type="number" min="0" step="0.01" value={extraFor(l).paid} onChange={(e) => setExtras({ ...extras, [row.index]: { ...extraFor(l), paid: e.target.value } })} style={{ width: 100, fontSize: 12.5, padding: "5px 8px" }} /></Field>
+                        <Field label="Date bought"><input type="date" value={extraFor(l).date} onChange={(e) => setExtras({ ...extras, [row.index]: { ...extraFor(l), date: e.target.value } })} style={{ fontSize: 12.5, padding: "5px 8px" }} /></Field>
+                        <Field label="Location">
+                          <select value={extraFor(l).location} onChange={(e) => setExtras({ ...extras, [row.index]: { ...extraFor(l), location: e.target.value } })} style={{ fontSize: 12.5, padding: "5px 8px" }}>
+                            {Object.keys(LOCATION_STYLE).map((o) => <option key={o}>{o}</option>)}
+                          </select>
+                        </Field>
+                      </div>
+                    )}
+                    {filter === "details" && l.fixes.map((f) => (
+                      <label key={f.field} style={{ display: "flex", gap: 8, alignItems: "flex-start", margin: "6px 0 0", color: "#C6CAD4", fontSize: 12.5, cursor: "pointer" }}>
+                        <input type="checkbox" checked={isFixed(l, f)} onChange={(e) => setFixTicks({ ...fixTicks, [`${row.index}:${f.field}`]: e.target.checked })} style={{ width: 16, height: 16, margin: "1px 0 0", flexShrink: 0 }} />
+                        <span>{f.label}: <span style={{ color: "#8B90A0" }}>{f.from || "missing"}</span> → <b>{f.to}</b></span>
+                      </label>
+                    ))}
                   </div>
                   <div className="mono" style={{ textAlign: "right", whiteSpace: "nowrap", marginLeft: "auto" }}>
                     <span style={{ color: "#8B90A0" }}>{plan.old != null ? fmtMoney(plan.old) : "—"} → </span>

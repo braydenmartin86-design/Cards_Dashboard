@@ -586,6 +586,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
 
     <HciImport cards={cards} pokemonCards={pokemonCards} setCards={setCards} setPokemonCards={setPokemonCards} />
     <PriceHealthNotice cards={isPokemon ? enrichedPokemonCards : enriched} onSelect={setSelected} />
+    <PsaQuickCheck key={isPokemon ? "pokemon-psa" : "cards-psa"} cards={activeCards} setCards={setActiveCards} compute={isPokemon ? computePokemonCard : computeCard} onSelect={setSelected} />
     <MonthlyPriceCheck key={isPokemon ? "pokemon-check" : "cards-check"} cards={activeCards} setCards={setActiveCards} />
 
     {/* 3. Card Table receives the specific category list with full EV & Grade Call logic */}
