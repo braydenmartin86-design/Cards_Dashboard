@@ -466,7 +466,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
       <>
         <SectionTitle>Is it worth grading?</SectionTitle>
         <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
-          <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only prices a card at the grade it's listed as. Type PSA prices in with PSA price check on My Cards, or with Update Comps.
+          <b>{psaNoSales(card) ? `No PSA 10 sales found when you checked on ${shortPriceDate(card.psaNoSalesAt)}.` : "Not enough data yet."}</b> It needs a {missing} price. The Hobby Card Index export only prices a card at the grade it's listed as. Type PSA prices in with PSA price check on My Cards, or with Update Comps.
           {old.length > 0 && (
             <details style={{ marginTop: 6 }}>
               <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Checked an old PSA price above? Confirm it</summary>
