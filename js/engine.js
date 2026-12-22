@@ -286,6 +286,113 @@ function priceIsYours(card, slot) {
 function ownPriceSlot(card) {
   return card && card.grade ? valueSlotForGrade(card.grade) : "raw";
 }
+// ===== Price confidence =====
+// A 0-100 score for how far to trust the price of a card as it is now (raw, or its own grade).
+// It's a rule of thumb, not a probability. It looks at where the price came from, how many sales
+// are behind it, how close those sales are, how old it is, and whether another source agrees.
+const CONFIDENCE_HIGH = 75;
+const CONFIDENCE_MEDIUM = 50;
+const CROSS_CHECK_DAYS = 150;
+
+function priceConfidence(card) {
+  const slot = ownPriceSlot(card);
+  const value = slot ? Number(card[PRICE_SLOT_FIELDS[slot]]) : 0;
+  if (!(value > 0)) return null;
+  const reasons = [];
+  const add = (points, text) => reasons.push({ points, text });
+  const finish = (score, tip) => {
+    const s = Math.max(5, Math.min(95, Math.round(score)));
+    return { score: s, level: s >= CONFIDENCE_HIGH ? "High" : s >= CONFIDENCE_MEDIUM ? "Medium" : "Low", reasons, tip };
+  };
+  const info = priceInfoFor(card, slot);
+  const known = info && PRICE_SOURCES[info.source];
+  if (!known) {
+    add(0, "Nobody recorded where this price came from.");
+    return finish(10, card.grade && !/^psa/i.test(String(card.grade).trim()) ? `Check sold listings for ${card.grade} sales.` : "Import it from Hobby Card Index or check sold listings.");
+  }
+  if (info.source === "ai") {
+    add(0, "This is an AI estimate, not a sale.");
+    return finish(15, "Import it from Hobby Card Index or check sold listings.");
+  }
+
+  let score = 55;
+  const sales = info.sales;
+  add(55, `Starting score for a price from a known source (${known.label}).`);
+  const count = sales ? sales.count : 0;
+  if (count) {
+    const pts = count >= 5 ? 25 : count >= 3 ? 15 : count === 2 ? 5 : -10;
+    score += pts;
+    add(pts, count === 1 ? "Based on only 1 sale." : `Based on ${count} sales.`);
+    if (count > 1 && sales.low > 0) {
+      const spread = sales.high / sales.low;
+      const sp = spread <= 1.25 ? 10 : spread <= 1.6 ? 0 : -15;
+      score += sp;
+      add(sp, `Those sales ran from ${fmtMoney(sales.low)} to ${fmtMoney(sales.high)}${sp > 0 ? ", so they agree" : sp < 0 ? ", which is a wide gap" : ""}.`);
+    }
+  } else {
+    add(0, "The number of sales behind it isn't known.");
+  }
+
+  const days = Math.max(0, Math.round((Date.now() - new Date(info.date).getTime()) / 86400000));
+  const agePts = days < 14 ? 10 : days < 30 ? 0 : days < 60 ? -15 : -30;
+  score += agePts;
+  add(agePts, days === 0 ? "Checked today." : `Checked ${days} day${days === 1 ? "" : "s"} ago.`);
+
+  // Another source's price for the same grade, if one was saved in the last few months.
+  const kind = (s) => (s === "pasted" ? "you" : s);
+  const points = (card[`${slot}History`] || []).filter((p) => p && Number(p.value) > 0 && (Date.now() - new Date(p.date).getTime()) / 86400000 <= CROSS_CHECK_DAYS);
+  const other = points.filter((p) => p.source && p.source !== "ai" && PRICE_SOURCES[p.source] && kind(p.source) !== kind(info.source)).pop();
+  if (other) {
+    const gap = Math.abs(other.value - value) / Math.max(other.value, value);
+    const pts = gap <= 0.15 ? 20 : gap <= 0.35 ? 5 : -20;
+    score += pts;
+    add(pts, `${PRICE_SOURCES[other.source].label} had it at ${fmtMoney(other.value)}${pts === 20 ? ", which is close" : pts < 0 ? ", which is far off" : ""}.`);
+  }
+  // With no other known source, an older price with no source is still a weak check: two prices
+  // that land together are more believable, and a big jump can mean a wrong match.
+  const old = other ? null : points.filter((p) => !p.source).pop();
+  if (old) {
+    const ratio = Math.max(old.value, value) / Math.min(old.value, value);
+    const pts = ratio <= 1.25 ? 5 : ratio <= 2 ? 0 : -15;
+    score += pts;
+    add(pts, `Your older saved price was ${fmtMoney(old.value)}${pts > 0 ? ", which is close" : pts < 0 ? ", which is far off" : ""}.`);
+  }
+  if (value < 5) {
+    score -= 5;
+    add(-5, "Under $5, where one sale can move the price a lot.");
+  }
+  const same = comparableHistory(card[`${slot}History`]);
+  if (same.length > 1) {
+    const before = Number(same[same.length - 2].value);
+    const change = Math.abs(value - before) / before;
+    const pts = change <= 0.2 ? 5 : change > 0.5 ? -10 : 0;
+    if (pts) {
+      score += pts;
+      add(pts, pts > 0 ? "Steady since the last check." : `Big change since the last check (${fmtMoney(before)}).`);
+    }
+  }
+
+  const slabDoubt = info.source === "hci" && card.grade && !/^psa/i.test(String(card.grade).trim());
+  if (slabDoubt || compsGradeMismatch(card)) {
+    score -= 35;
+    add(-35, `It may not be the ${card.grade} price.`);
+  }
+  if (slot === "raw" && priceTrusted(card, "psa10") && Number(card.psa10Avg) < value) {
+    score -= 15;
+    add(-15, "The PSA 10 price is lower than the raw price, so one of them is probably wrong.");
+  }
+  const tip = slabDoubt
+    ? `Check the ${card.grade} price on the card's page.`
+    : old && score < CONFIDENCE_MEDIUM && days < 30
+    ? "The price changed a lot, so check it's the right card and version."
+    : days >= 30
+    ? "Refresh it with a new import or recent sold listings."
+    : count >= 3 || (other && score >= CONFIDENCE_HIGH)
+    ? null
+    : "To raise it, add 3 or more recent sales with Update Comps.";
+  return finish(score, tip);
+}
+
 // `priceInfo` with the given slots stamped with one source and date.
 function stampPriceInfo(card, slots, source, date) {
   const info = { ...((card && card.priceInfo) || {}) };
@@ -1118,7 +1225,7 @@ function recommendedListing(card) {
     ...bestOfferSettings(basis.avg, basis.be),
     label: basis.label,
     markupPct: Math.round((basis.markup - 1) * 100),
-    lowConfidence: (basis.history || []).length <= 1,
+    lowConfidence: ((priceConfidence(card) || {}).score || 0) < CONFIDENCE_MEDIUM,
   };
 }
 

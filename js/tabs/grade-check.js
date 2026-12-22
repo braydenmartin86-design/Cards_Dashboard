@@ -100,7 +100,7 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
   const compsAge = linkedCard ? compsAgeDays(linkedCard) : null;
 
   // Comps fill the form, and are saved to the linked card too.
-  function applyComps({ values, details, sources }) {
+  function applyComps({ values, details, sources, evidence }) {
     setForm((f) => ({
       ...f,
       rawAvg: values.raw ?? f.rawAvg,
@@ -109,7 +109,7 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     }));
     if (linkedCard && onUpdateCardIn) {
       const { _src, ...card } = linkedCard;
-      const updated = cardWithCompValues(card, values, details, sources);
+      const updated = cardWithCompValues(card, values, details, sources, null, evidence);
       onUpdateCardIn(_src, card.id, updated);
     }
   }

@@ -338,23 +338,156 @@ function PriceSourceLine({ card, slot, estimated = false }) {
   return <div style={{ ...base, color: info.source === "ai" ? "#D9822B" : "#8B90A0" }}>{known.label} · {shortPriceDate(info.date)}</div>;
 }
 
-// Prices the app isn't using because it doesn't know where they came from, with a button to keep
-// each one if you know it's right.
-function UnconfirmedPrices({ card, onUpdate }) {
-  const slots = (card.grade ? [ownPriceSlot(card)] : ["raw", "psa9", "psa10"]).filter((s) => s && card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s));
-  if (!slots.length || (card.status !== "Raw" && card.status !== "Graded" && card.status !== "Listed")) return null;
-  const today = new Date().toISOString().slice(0, 10);
+// Shown when the price for the card as it is now has no known source, so no call is made from it.
+function UnconfirmedPrice({ card, onUpdate }) {
+  const slot = ownPriceSlot(card);
+  if (!slot || card[PRICE_SLOT_FIELDS[slot]] == null || priceTrusted(card, slot) || compsGradeMismatch(card)) return null;
+  if (!["Raw", "Graded", "Listed"].includes(card.status)) return null;
   return (
-    <div style={{ fontSize: 12, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "8px 10px", marginBottom: 10, lineHeight: 1.5 }}>
-      ⚠️ The app doesn't know where {slots.length === 1 ? "this price" : "these prices"} came from, so {slots.length === 1 ? "it isn't" : "they aren't"} used for sell or grade calls. Import from Hobby Card Index, use 🔄 Update Comps, or if you've just checked it:
-      <div style={{ marginTop: 6, display: "flex", gap: 8, flexWrap: "wrap" }}>
-        {slots.map((s) => (
-          <button key={s} type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => onUpdate({ ...card, priceInfo: stampPriceInfo(card, [s], "you", today), compsUpdatedAt: today, ...(card.grade ? { compsGrade: card.grade } : {}) })}>
-            ✓ {gradeSlotLabel(card, s)} at {fmtMoney(card[PRICE_SLOT_FIELDS[s]])} is right
-          </button>
-        ))}
+    <div style={{ fontSize: 12, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "8px 10px", marginBottom: 12, lineHeight: 1.5 }}>
+      ⚠️ This is an old price with no source, so it gets no sell call. {card.grade && !/^psa/i.test(card.grade) ? `Use Update Comps below with ${card.grade} sales. The Hobby Card Index export can show the raw price for this slab.` : "The Hobby Card Index import on My Cards replaces it, or use Update Comps below."}
+      <div style={{ marginTop: 6 }}>
+        <ConfirmPriceButton card={card} slot={slot} onUpdate={onUpdate} />
       </div>
     </div>
+  );
+}
+function ConfirmPriceButton({ card, slot, onUpdate }) {
+  const today = new Date().toISOString().slice(0, 10);
+  const own = slot === ownPriceSlot(card);
+  return (
+    <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => onUpdate({ ...card, priceInfo: stampPriceInfo(card, [slot], "you", today), ...(own ? { compsUpdatedAt: today } : {}), ...(own && card.grade ? { compsGrade: card.grade } : {}) })}>
+      ✓ I've checked: {gradeSlotLabel(card, slot)} is {fmtMoney(card[PRICE_SLOT_FIELDS[slot]])}
+    </button>
+  );
+}
+
+const CONFIDENCE_COLORS = { High: "#4E8B6B", Medium: "#C9A227", Low: "#B4472E" };
+// Slider showing how far to trust the card's price. The app sets it; "Why?" lists what moved it.
+function PriceConfidence({ card }) {
+  const [open, setOpen] = useState(false);
+  const c = priceConfidence(card);
+  if (!c) return null;
+  const color = CONFIDENCE_COLORS[c.level];
+  return (
+    <div style={{ background: "#14161C", border: "1px solid #24272F", borderRadius: 8, padding: "10px 12px", marginBottom: 12 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8 }}>
+        <span style={{ fontSize: 12.5, color: "#C6CAD4" }}>Price confidence</span>
+        <span style={{ fontSize: 13, fontWeight: 700, color }}>{c.level} · {c.score}/100</span>
+      </div>
+      <div role="meter" aria-label="Price confidence" aria-valuemin={0} aria-valuemax={100} aria-valuenow={c.score} style={{ position: "relative", height: 16, margin: "8px 8px 6px" }}>
+        <div style={{ position: "absolute", top: 5, left: -8, right: -8, height: 6, borderRadius: 3, background: `linear-gradient(90deg, #B4472E 0 ${CONFIDENCE_MEDIUM}%, #C9A227 ${CONFIDENCE_MEDIUM}% ${CONFIDENCE_HIGH}%, #4E8B6B ${CONFIDENCE_HIGH}%)`, opacity: 0.45 }} />
+        <div style={{ position: "absolute", top: 0, left: `${c.score}%`, width: 16, height: 16, marginLeft: -8, borderRadius: "50%", background: color, border: "2px solid #EDEAE1", boxSizing: "border-box" }} />
+      </div>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", gap: 10, fontSize: 12, color: "#8B90A0", lineHeight: 1.5 }}>
+        <span>{c.tip || "Good enough to price from."}</span>
+        <button type="button" aria-expanded={open} onClick={() => setOpen(!open)} style={{ background: "none", border: "none", color: "#C6CAD4", fontSize: 12, padding: "2px 4px", cursor: "pointer", textDecoration: "underline", flexShrink: 0 }}>{open ? "Hide" : "Why?"}</button>
+      </div>
+      {open && (
+        <div style={{ marginTop: 8, paddingTop: 8, borderTop: "1px solid #24272F", fontSize: 12, color: "#C6CAD4", lineHeight: 1.6 }}>
+          {c.reasons.map((r, i) => (
+            <div key={i} style={{ display: "flex", gap: 10 }}>
+              <span className="mono" style={{ width: 30, flexShrink: 0, textAlign: "right", color: r.points > 0 ? "#6FB08D" : r.points < 0 ? "#D9705A" : "#8B90A0" }}>{r.points > 0 ? `+${r.points}` : r.points}</span>
+              <span>{r.text}</span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+// What the card is worth now, what it cost and what selling would make. Only the price that applies
+// to it: raw for a raw card, its own grade for a slab.
+function CardValuePanel({ card, computed, onUpdate }) {
+  const slot = ownPriceSlot(card);
+  const value = slot ? card[PRICE_SLOT_FIELDS[slot]] : null;
+  const label = card.grade || "Raw";
+  const trusted = slot && priceTrusted(card, slot) && !compsGradeMismatch(card);
+  const profit = trusted ? { raw: computed.rawGGR, psa9: computed.psa9GGR, psa10: computed.psa10GGR }[slot] : null;
+  const ship = (Number(card.shipping) || 0) + (Number(computed.holdingCost ?? card.holdingCost) || 0);
+  const grading = Math.round(((computed.totalCost || 0) - (Number(card.paid) || 0) - ship) * 100) / 100;
+  const history = slot ? card[`${slot}History`] : null;
+  return (
+    <>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, alignItems: "start" }}>
+        <div>
+          <MiniStat label={`${label} value`} value={value != null ? fmtMoney(value) : "—"} emphasis />
+          {slot && <PriceSourceLine card={card} slot={slot} />}
+        </div>
+        <MiniStat emphasis label="Total cost" value={`${computed.gradingCostEstimated ? "≈ " : ""}${fmtMoney(computed.totalCost)}`} />
+        <MiniStat emphasis label="Profit if sold" value={profit != null ? fmtMoney(profit) : "—"} color={profit == null ? "#8B90A0" : profit >= 0 ? "#4E8B6B" : "#B4472E"} />
+      </div>
+      <div style={{ fontSize: 11.5, color: "#8B90A0", margin: "8px 0 12px", lineHeight: 1.5 }}>
+        Cost: {fmtMoney(card.paid)} paid{ship > 0 ? ` + ${fmtMoney(ship)} shipping and holding` : ""}{grading > 0.01 ? ` + ${computed.gradingCostEstimated ? "about " : ""}${fmtMoney(grading)} grading` : ""}.{profit != null ? " Profit is after selling fees." : ""}
+      </div>
+      <PriceConfidence key={card.id} card={card} />
+      <UnconfirmedPrice card={card} onUpdate={onUpdate} />
+      <GradingCostBox card={card} computed={computed} onUpdate={onUpdate} />
+      {compsGradeMismatch(card) && value != null && (
+        <div style={{ fontSize: 12, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "8px 10px", marginBottom: 12, lineHeight: 1.5 }}>
+          ⚠️ {fmtMoney(value)} may be another grade's price, so there's no sell call. Use Update Comps to get {card.grade} sales, or confirm it.
+          <div style={{ marginTop: 6 }}><ConfirmPriceButton card={card} slot={slot} onUpdate={onUpdate} /></div>
+        </div>
+      )}
+      {value == null && ["Raw", "Graded", "Listed"].includes(card.status) && (
+        <div style={{ fontSize: 12, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "8px 10px", marginBottom: 12, lineHeight: 1.5 }}>
+          ⚠️ No {label === "Raw" ? "raw" : label} price saved, so there's no sell call. Use Update Comps below{card.grade ? ` with ${card.grade} sales only` : ""}.
+        </div>
+      )}
+      {(history || []).length > 1 && (
+        <div style={{ marginBottom: 12 }}>
+          <TrendSparkline history={history} color={slot === "raw" ? "#5C7A99" : slot === "psa9" ? "#8B6FD6" : "#C9A227"} />
+        </div>
+      )}
+    </>
+  );
+}
+
+// Raw cards only: what grading could do. Without prices you can trust it says so in one box.
+function GradingOutlook({ card, computed, onUpdate }) {
+  if (card.status !== "Raw" || card.grade) return null;
+  if (computed.gradeCall === "NO DATA") {
+    const old = ["psa9", "psa10"].filter((s) => card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s));
+    const missing = [!priceTrusted(card, "raw") && "raw", !priceTrusted(card, "psa10") && "PSA 10"].filter(Boolean).join(" and a ");
+    return (
+      <>
+        <SectionTitle>Is it worth grading?</SectionTitle>
+        <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
+          <b>Not enough data yet.</b> It needs a {missing} price. The Hobby Card Index export only has a card's price in its current condition, so add PSA prices with Update Comps.
+          {old.length > 0 && (
+            <details style={{ marginTop: 6 }}>
+              <summary style={{ cursor: "pointer", color: "#8B90A0" }}>Old PSA prices, not used</summary>
+              <div style={{ marginTop: 6, display: "flex", gap: 8, flexWrap: "wrap" }}>
+                {old.map((s) => <ConfirmPriceButton key={s} card={card} slot={s} onUpdate={onUpdate} />)}
+              </div>
+            </details>
+          )}
+        </div>
+      </>
+    );
+  }
+  const tile = (slot, value, ggr, estimated) => (
+    <div style={{ background: "#14161C", border: "1px solid #24272F", borderRadius: 8, padding: "10px 12px" }}>
+      <div style={{ fontSize: 11, color: "#8B90A0", marginBottom: 3 }}>If it gets a {slot === "psa9" ? "PSA 9" : "PSA 10"}</div>
+      <div className="oswald" style={{ fontSize: 15, fontWeight: 600, color: estimated ? "#C9A227" : "#EDEAE1" }}>{value != null ? `${estimated ? "≈ " : ""}${fmtMoney(value)}` : "—"}</div>
+      {ggr != null && <div style={{ fontSize: 12, color: ggr >= 0 ? "#4E8B6B" : "#D9705A" }}>{fmtMoney(ggr)} profit</div>}
+      <PriceSourceLine card={card} slot={slot} estimated={estimated} />
+    </div>
+  );
+  const est = computed.psa9Estimate != null;
+  return (
+    <>
+      <SectionTitle>Is it worth grading?</SectionTitle>
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+        {tile("psa9", est ? computed.psa9Estimate : computed.psa9Avg, computed.psa9GGR, est)}
+        {tile("psa10", computed.psa10Avg, computed.psa10GGR, false)}
+        <MiniStat label="Average result" value={computed.gradedEV != null ? fmtMoney(computed.gradedEV) : "—"} color={computed.gradedEV >= 0 ? "#4E8B6B" : "#B4472E"} />
+        <MiniStat label="Grade it?" value={computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} />
+      </div>
+      {est && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>The PSA 9 price is a guess: about 35% of the PSA 10 price. Add real PSA 9 sales with Update Comps to replace it.</div>}
+      <GradingChoicesPanel card={card} computed={computed} onUpdate={onUpdate} />
+    </>
   );
 }
 
@@ -809,12 +942,14 @@ function compTiersFor(grade) {
 // Comp values found for a card, written into its market-value columns plus price history.
 // `values`: { raw?: aud, psa9?: aud, psa10?: aud }. `source`: a PRICE_SOURCES key, or one per slot
 // ({ raw: "you", psa9: "pasted" }). `date`: when the price is from (default today).
-function cardWithCompValues(card, values, details, source, date) {
+// `evidence`: the sales behind each value, { raw: { count, low, high } }, for the confidence score.
+function cardWithCompValues(card, values, details, source, date, evidence) {
   const today = date || new Date().toISOString().slice(0, 10);
   const slots = Object.keys(values).filter((k) => TIER_FIELDS[k] && values[k] != null);
   const patch = { compsUpdatedAt: today };
   for (const slot of slots) {
     patch.priceInfo = stampPriceInfo({ priceInfo: patch.priceInfo || card.priceInfo }, [slot], typeof source === "string" ? source : source[slot], today);
+    if (evidence && evidence[slot]) patch.priceInfo[slot].sales = evidence[slot];
   }
   if (details) patch.compSearch = details;
   // Graded cards: remember which grade these comps are for, so old values for another grade
@@ -937,12 +1072,12 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
     const manual = (c.manual || []).map(Number).filter((n) => n > 0);
     if (manual.length) {
       const avg = Math.round((manual.reduce((s, n) => s + n, 0) / manual.length) * 100) / 100;
-      return { aud: manualCurrency === "USD" ? convertUsdToAud(avg) : avg, usd: manualCurrency === "USD" ? avg : null, manual: true, count: manual.length };
+      return { aud: manualCurrency === "USD" ? convertUsdToAud(avg) : avg, usd: manualCurrency === "USD" ? avg : null, manual: true, count: manual.length, prices: manual.map((n) => (manualCurrency === "USD" ? convertUsdToAud(n) : n)) };
     }
     const picked = r.sales.filter((_, i) => (c.ticked || [])[i]);
     if (!picked.length) return null;
     const usd = picked.reduce((s, x) => s + x.priceUsd, 0) / picked.length;
-    return { aud: convertUsdToAud(Math.round(usd * 100) / 100), manual: false, count: picked.length };
+    return { aud: convertUsdToAud(Math.round(usd * 100) / 100), manual: false, count: picked.length, prices: picked.map((x) => convertUsdToAud(x.priceUsd)) };
   }
 
   function updateChoice(key, patch) {
@@ -955,7 +1090,11 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
   function apply() {
     const values = Object.fromEntries(applicable.map((r) => [r.key, tierValue(r).aud]));
     const sources = Object.fromEntries(applicable.map((r) => [r.key, tierValue(r).manual ? "you" : "pasted"]));
-    onApply({ values, details, sources });
+    const evidence = Object.fromEntries(applicable.map((r) => {
+      const { prices } = tierValue(r);
+      return [r.key, { count: prices.length, low: Math.min(...prices), high: Math.max(...prices) }];
+    }));
+    onApply({ values, details, sources, evidence });
     setApplied(true);
   }
 
@@ -1318,7 +1457,7 @@ function CompUpdater({ card, onUpdate }) {
       grade={card.grade || null}
       updatedAt={card.compsUpdatedAt}
       headerExtra={<MarketMoversLink key={card.id} card={card} grade={card.grade || null} onSave={(mmUrl) => onUpdate({ ...card, mmUrl })} />}
-      onApply={({ values, details, sources }) => onUpdate(cardWithCompValues(card, values, details, sources))}
+      onApply={({ values, details, sources, evidence }) => onUpdate(cardWithCompValues(card, values, details, sources, null, evidence))}
     />
   );
 }
@@ -1984,9 +2123,11 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
               )}
             </h2>
           </div>
-          <X size={20} style={{ cursor: "pointer", color: "#8B90A0" }} onClick={onClose} />
+          <button type="button" aria-label="Close" onClick={onClose} style={{ background: "none", border: "none", color: "#8B90A0", fontSize: 20, lineHeight: 1, padding: "6px 8px", margin: "-4px -6px 0 0", cursor: "pointer" }}>✕</button>
         </div>
 
+        {!edit ? (
+          <>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap", margin: "8px 0 12px" }}>
           <span className="mono" style={{ display: "inline-block", fontSize: 11, padding: "3px 10px", borderRadius: 999, background: `${style.color}22`, color: style.color }}>
             {sellDecisionLabel(card, computed.sellDecision)} · priority {computed.sellPriority}
@@ -2005,6 +2146,8 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
             ⚠️ Time to sell, but this card isn't in hand — list it through {card.location} instead of shipping it yourself.
           </div>
         )}
+
+        <CardValuePanel card={card} computed={computed} onUpdate={onUpdate} />
 
         {listing && (() => {
           const usd = sellsInUsd(card);
@@ -2032,14 +2175,14 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
             <BestOfferSettings listPrice={shown.listPrice} autoAccept={shown.autoAccept} autoDecline={shown.autoDecline} usd={usd} />
             {listing.lowConfidence && (
               <div style={{ fontSize: 11, color: "#C9A227", marginTop: 6 }}>
-                ⚠️ Based on limited sale data — double-check the very latest sold listings before pricing this one.
+                ⚠️ Price confidence is low, so check the latest sold listings before you list it.
               </div>
             )}
             {sellMethod && (
               <div style={{ marginTop: 10, paddingTop: 10, borderTop: "1px solid #4E8B6B33" }}>
                 <div style={{ fontSize: 11, color: "#8B90A0", textTransform: "uppercase", marginBottom: 4 }}>Suggested method</div>
                 <div className="oswald" style={{ fontSize: 14.5, fontWeight: 600, color: "#4E8B6B", marginBottom: 4 }}>{sellMethod.method}</div>
-                <div style={{ fontSize: 11, color: "#6B7180", lineHeight: 1.6 }}>{sellMethod.why}</div>
+                <details style={{ fontSize: 11.5, color: "#8B90A0", lineHeight: 1.6 }}><summary style={{ cursor: "pointer" }}>Why this method</summary>{sellMethod.why}</details>
               </div>
             )}
             {timingCheck && (() => {
@@ -2056,9 +2199,9 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
                   ) : (
                     <div style={{ fontSize: 12.5, color: "#8B90A0" }}>{timingCheck.monthName} is a {timingCheck.currentAction || "quiet"} month for {timingCheck.sportLabel}.</div>
                   )}
-                  <div style={{ fontSize: 10.5, color: "#6B7180", marginTop: 4, lineHeight: 1.5 }}>
+                  <details style={{ fontSize: 11.5, color: "#8B90A0", marginTop: 4, lineHeight: 1.5 }}><summary style={{ cursor: "pointer" }}>More on timing</summary>
                     The profit maths says sell either way — this is only about timing. In-season prices often run about 10–20% higher (a rough guide), so waiting only pays when the window is close and the card's worth enough. {timingCheck.note}
-                  </div>
+                  </details>
                 </div>
               );
             })()}
@@ -2077,6 +2220,8 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
           </div>
         )}
 
+        <GradingOutlook card={card} computed={computed} onUpdate={onUpdate} />
+
         <SearchCopyBlock card={card} />
         {/* Cards added on the Pokémon tab can still carry the form's default sport, which would
             switch off the Pokémon price lookup and matching rules. */}
@@ -2084,81 +2229,6 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
         {["Raw", "Graded", "Listed"].includes(card.status) && (
           <ListingHelper card={isPkmn && !/pok[eé]mon/i.test(card.sport || "") ? { ...card, sport: "Pokémon" } : card} computed={computed} onUpdate={onUpdate} />
         )}
-
-        {!edit ? (
-          <>
-            <SectionTitle>Cost basis</SectionTitle>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 16 }}>
-              <MiniStat label="Paid" value={fmtMoney(card.paid)} />
-              <MiniStat label="Shipping + holding" value={fmtMoney((card.shipping || 0) + (card.holdingCost || 0))} />
-              <MiniStat label="Total cost" value={fmtMoney(computed.totalCost)} />
-            </div>
-
-            <GradingCostBox card={card} computed={computed} onUpdate={onUpdate} />
-
-            <SectionTitle>Market values</SectionTitle>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 10 }}>
-              <div>
-                <MiniStat label="Raw" value={computed.rawAvg != null ? fmtMoney(computed.rawAvg) : "—"} />
-                <PriceSourceLine card={card} slot="raw" />
-              </div>
-              <div>
-              {computed.psa9Estimate != null ? (
-                <MiniStat label="PSA 9 (estimate)" value={`≈ ${fmtMoney(computed.psa9Estimate)}`} color="#C9A227" />
-              ) : (
-                <MiniStat label={gradeSlotLabel(card, "psa9")} value={computed.psa9Avg != null ? fmtMoney(computed.psa9Avg) : "—"} />
-              )}
-                <PriceSourceLine card={card} slot="psa9" estimated={computed.psa9Estimate != null} />
-              </div>
-              <div>
-                <MiniStat label={gradeSlotLabel(card, "psa10")} value={computed.psa10Avg != null ? fmtMoney(computed.psa10Avg) : "—"} />
-                <PriceSourceLine card={card} slot="psa10" />
-              </div>
-            </div>
-            <UnconfirmedPrices card={card} onUpdate={onUpdate} />
-            {computed.psa9Estimate != null && (
-              <div style={{ fontSize: 11.5, color: "#C9A227", border: "1px solid #C9A22755", background: "#C9A2270f", borderRadius: 6, padding: "6px 9px", marginBottom: 10, lineHeight: 1.5 }}>
-                ⚠️ No PSA 9 sales saved, so the grading maths uses an <b>estimate of about {fmtMoney(computed.psa9Estimate)}</b> — roughly 35% of the PSA 10 price (typical for modern cards), and at least a bit above raw. Use 🔄 Update Comps or Enter prices by hand with real PSA 9 sales to replace it.
-              </div>
-            )}
-            {compsGradeMismatch(card) && (
-              <div style={{ fontSize: 11.5, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "6px 9px", marginBottom: 10, lineHeight: 1.5 }}>
-                ⚠️ The {card.grade} value ({fmtMoney(valueSlotForGrade(card.grade) === "psa10" ? card.psa10Avg : card.psa9Avg)}) may be another grade's price — it was saved before the app tracked which grade comps were for, or before the card was graded. {/^(sgc|bgs|cgc|tag)/i.test(card.grade) ? `${card.grade.split(" ")[0]} slabs usually sell well under PSA, so ` : ""}the app won't make a buy/sell call until it's confirmed. Use 🔄 Update Comps to get {card.grade} sales, or if you know this is the right price:
-                <div style={{ marginTop: 6 }}>
-                  <button type="button" className="btnSecondary" style={{ fontSize: 11.5, padding: "3px 10px" }} onClick={() => onUpdate({ ...card, compsGrade: card.grade, priceInfo: stampPriceInfo(card, [valueSlotForGrade(card.grade)], "you", new Date().toISOString().slice(0, 10)) })}>
-                    ✓ It's the right {card.grade} price
-                  </button>
-                </div>
-              </div>
-            )}
-            {card.status === "Graded" && card.grade && !compsGradeMismatch(card) && card[PRICE_SLOT_FIELDS[valueSlotForGrade(card.grade)]] == null && (
-              <div style={{ fontSize: 11.5, color: "#D9822B", border: "1px solid #D9822B55", background: "#D9822B0f", borderRadius: 6, padding: "6px 9px", marginBottom: 10, lineHeight: 1.5 }}>
-                ⚠️ No {card.grade} price saved yet, so there's no buy/sell call. Use 🔄 Update Comps (or Enter prices by hand) with {card.grade} sales only — not PSA prices.
-              </div>
-            )}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 16 }}>
-              <TrendSparkline history={card.rawHistory} color="#5C7A99" />
-              <TrendSparkline history={card.psa9History} color="#8B6FD6" />
-              <TrendSparkline history={card.psa10History} color="#C9A227" />
-            </div>
-
-            {card.status === "Raw" && computed.gradeCall === "NO DATA" && (
-              <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 13, color: "#C6CAD4", lineHeight: 1.5 }}>
-                <b>Not enough data to say whether grading pays off.</b> It needs a raw price and a PSA 10 price you can trust. Hobby Card Index only exports the price for the card as it is now, so add PSA 9 and PSA 10 sold prices with 🔄 Update Comps.
-              </div>
-            )}
-            {card.status === "Raw" && <GradingChoicesPanel card={card} computed={computed} onUpdate={onUpdate} />}
-
-            <SectionTitle>Profitability (GGR = gross gain after cost)</SectionTitle>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 8 }}>
-              <MiniStat label="Raw GGR" value={computed.rawGGR != null ? fmtMoney(computed.rawGGR) : "—"} color={computed.rawGGR >= 0 ? "#4E8B6B" : "#B4472E"} />
-              <MiniStat label={`${gradeSlotLabel(card, "psa9")} GGR`} value={computed.psa9GGR != null ? fmtMoney(computed.psa9GGR) : "—"} color={computed.psa9GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
-              <MiniStat label={`${gradeSlotLabel(card, "psa10")} GGR`} value={computed.psa10GGR != null ? fmtMoney(computed.psa10GGR) : "—"} color={computed.psa10GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
-            </div>
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-              <MiniStat label="Graded EV (prob-weighted)" value={computed.gradedEV != null ? fmtMoney(computed.gradedEV) : "—"} color={computed.gradedEV >= 0 ? "#4E8B6B" : "#B4472E"} emphasis />
-              <MiniStat label="Grade call" value={computed.gradeCall === "NO DATA" ? "Not enough data" : computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} emphasis />
-            </div>
 
             <div style={{ display: "flex", gap: 8, marginTop: 16 }}>
               <button className="btnSecondary" onClick={startEdit}>Edit details</button>
