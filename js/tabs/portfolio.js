@@ -2241,7 +2241,7 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
             </div>
           </>
         ) : (
-          <EditForm form={form} setForm={setForm} onSave={save} onCancel={() => { setForm(card); setEdit(false); }} playerLabel={playerLabel} />
+          <div style={{ marginTop: 14 }}><EditForm form={form} setForm={setForm} onSave={save} onCancel={() => { setForm(card); setEdit(false); }} playerLabel={playerLabel} /></div>
         )}
       </div>
     </div>
@@ -2290,6 +2290,7 @@ function EditForm({ form, setForm, onSave, onCancel, playerLabel }) {
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 90px", gap: 10 }}>
         <Field label="Paid"><input type="number" step="0.01" value={form.paid} onChange={(e) => setForm({ ...form, paid: e.target.value })} /></Field>
+        <Field label="Date bought"><input type="date" value={String(form.datePurchased || "").slice(0, 10)} onChange={(e) => setForm({ ...form, datePurchased: e.target.value || null })} /></Field>
         <Field label="Shipping"><input type="number" step="0.01" value={form.shipping} onChange={(e) => setForm({ ...form, shipping: e.target.value })} /></Field>
         <Field label="Qty"><input type="number" min="1" step="1" value={form.quantity ?? 1} onChange={(e) => setForm({ ...form, quantity: e.target.value })} /></Field>
       </div>

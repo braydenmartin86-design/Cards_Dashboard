@@ -94,6 +94,24 @@ function hciSameName(a, b) {
 }
 
 // How well one export row fits one of your cards (null = can't be the same card).
+function hciCardNumber(c) {
+  return hciNumber(c.cardNum || (c.compSearch && c.compSearch.card_number) || (String(c.card || "").match(/#\s*([A-Za-z0-9-]+)/) || [])[1] || "");
+}
+// How well a card's details line up with the Hobby Card Index card its price came from: "exact",
+// "partial" or "loose". Null for cards imported before those details were saved.
+function hciMatchQuality(card) {
+  const h = card.hciCard;
+  if (!h) return null;
+  const a = hciNumber(h.number);
+  const b = hciCardNumber(card);
+  if (a && b && a !== b) return "loose";
+  const mine = hciWords(card.card);
+  const theirs = [...new Set(hciWords(`${h.set} ${h.parallel}`))].filter((w) => !/^\d+$/.test(w));
+  const share = theirs.length ? theirs.filter((w) => mine.some((v) => hciSameWord(w, v))).length / theirs.length : 1;
+  if (a && b) return share >= 0.6 ? "exact" : "partial";
+  return share >= 0.6 ? "partial" : "loose";
+}
+
 function hciScore(row, item, rate) {
   const c = item.card;
   if (hciGrade(c.grade) !== row.grade) return null;
@@ -101,7 +119,7 @@ function hciScore(row, item, rate) {
   if (!hciSameName(row.player, c.player)) return null;
   let score = 0;
   const a = hciNumber(row.number);
-  const b = hciNumber(c.cardNum || (c.compSearch && c.compSearch.card_number) || (String(c.card || "").match(/#\s*([A-Za-z0-9-]+)/) || [])[1] || "");
+  const b = hciCardNumber(c);
   if (a && b) score += a === b ? 50 : -35;
   const year = (String(c.card || "").match(/\b(?:19|20)\d{2}\b/) || [])[0];
   if (row.year && year) score += row.year === year ? 15 : Math.abs(Number(row.year) - Number(year)) === 1 ? 0 : -25;
@@ -165,7 +183,7 @@ function hciPlan(match, rate) {
 }
 
 function applyHciPrice(card, match, plan, date) {
-  return { ...cardWithCompValues(card, { [plan.slot]: plan.aud }, null, "hci", date), hciKey: match.row.key };
+  return { ...cardWithCompValues(card, { [plan.slot]: plan.aud }, null, "hci", date), hciKey: match.row.key, hciCard: { number: match.row.number || "", set: match.row.set || "", parallel: match.row.parallel || "" } };
 }
 
 function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
