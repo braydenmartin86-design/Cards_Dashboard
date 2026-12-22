@@ -126,8 +126,9 @@ function gradingOptionsFor(declaredAud, sport, { graders, location } = {}) {
 // rate, or your/default rates); below a 9 the card is treated as worth about what it was raw.
 const GRADER_SERVICE = { PSA: "PSA via Australia", BGS: "BGS via Australia", CGC: "CGC via Australia", TCG: "TCG Grading (AU)", SGC: "SGC via Australia", CGA: "CGA via Australia" };
 function bestGradingChoices(card, computed) {
+  if (!priceTrusted(card, "raw") || !priceTrusted(card, "psa10")) return null;
   const v10 = Number(card.psa10Avg) || 0;
-  const v9 = Number(card.psa9Avg) > 0 ? Number(card.psa9Avg) : Number(computed.psa9Estimate) || 0;
+  const v9 = priceTrusted(card, "psa9") && Number(card.psa9Avg) > 0 ? Number(card.psa9Avg) : Number(computed.psa9Estimate) || 0;
   const raw = Number(card.rawAvg) || 0;
   if (!v10 && !v9) return null;
   const sport = card.sport;
@@ -228,6 +229,7 @@ function applyStatusTransitions(prev, next) {
     if (!out.gradingSentDate || out.gradingSentDate === prev.gradingSentDate) {
       const declaredValue = Math.max(Number(prev.psa9Avg) || 0, Number(prev.psa10Avg) || 0, Number(prev.rawAvg) || 0);
       out.gradingCostPaid = gradingCost(effectiveGradingService({ ...prev, ...out, gradingService: out.gradingService || prev.gradingService }), declaredValue);
+      out.gradingCostAuto = true;
       out.gradingSentDate = today;
     }
     out.gradingExpectation = gradingExpectationFor(prev);
@@ -252,6 +254,51 @@ function valueSlotForGrade(grade) {
   const g = String(grade || "").toLowerCase().trim();
   if (!g) return null;
   return PSA10_GRADES.includes(g) ? "psa10" : "psa9";
+}
+
+// ===== Where a price came from =====
+// Every saved market value records its source and date in `card.priceInfo[slot]`
+// ({ source, date }). Values with no recorded source are from before this was tracked (many came
+// from CardSight, which the app no longer uses), so they're shown but never drive a buy, sell or
+// grade call until a fresh price replaces them or you confirm them.
+const PRICE_SOURCES = {
+  hci: { label: "Hobby Card Index", short: "HCI" },
+  you: { label: "Checked by you", short: "You" },
+  pasted: { label: "Sold listings you pasted", short: "Sold listings" },
+  ppt: { label: "PokemonPriceTracker", short: "PPT" },
+  ai: { label: "AI estimate", short: "AI guess" },
+};
+const PRICE_SLOT_FIELDS = { raw: "rawAvg", psa9: "psa9Avg", psa10: "psa10Avg" };
+
+function priceInfoFor(card, slot) {
+  return (card && card.priceInfo && card.priceInfo[slot]) || null;
+}
+function priceTrusted(card, slot) {
+  const info = priceInfoFor(card, slot);
+  return Boolean(info && PRICE_SOURCES[info.source] && info.source !== "ai" && card[PRICE_SLOT_FIELDS[slot]] != null);
+}
+// Prices you looked up yourself: an import never replaces these unless you tick them.
+function priceIsYours(card, slot) {
+  const info = priceInfoFor(card, slot);
+  return Boolean(info && (info.source === "you" || info.source === "pasted") && card[PRICE_SLOT_FIELDS[slot]] != null);
+}
+// The slot holding the price for the card as it is now (raw, or its own grade).
+function ownPriceSlot(card) {
+  return card && card.grade ? valueSlotForGrade(card.grade) : "raw";
+}
+// `priceInfo` with the given slots stamped with one source and date.
+function stampPriceInfo(card, slots, source, date) {
+  const info = { ...((card && card.priceInfo) || {}) };
+  for (const slot of slots) info[slot] = { source, date };
+  return info;
+}
+
+// True when a card you had graded yourself has no fee you've entered: the app is filling in today's
+// price-list fee (or, once listed or sold, nothing at all) instead of what you were charged.
+function gradingCostUnconfirmed(c) {
+  if (!c || !SELF_GRADED_SERVICES.includes(effectiveGradingService(c))) return false;
+  const graded = c.status === "At Grading" || c.status === "Graded" || ((c.status === "Listed" || c.status === "Sold") && Boolean(c.grade));
+  return graded && (!(Number(c.gradingCostPaid) > 0) || Boolean(c.gradingCostAuto));
 }
 
 // The label for a value slot on a specific card: a graded card's own grade ("BGS 9.5") for the
@@ -326,7 +373,7 @@ function ownGradeValue(card) {
   const slot = valueSlotForGrade(card && card.grade);
   if (!slot) return null;
   const v = slot === "psa10" ? card.psa10Avg : card.psa9Avg;
-  return v == null || compsGradeMismatch(card) ? null : v;
+  return v == null || compsGradeMismatch(card) || !priceTrusted(card, slot) ? null : v;
 }
 
 // ===== Selling method fee estimator =====
@@ -440,10 +487,13 @@ function computeCard(c) {
   const raw = c.rawAvg ?? 0;
   // No PSA 9 price (missing, or saved as $0) on a raw card: estimate one, so grading isn't judged
   // as if a 9 were worthless. Flagged as an estimate wherever it shows.
-  const psa9Est = status === "Raw" ? estimatePsa9(c) : null;
-  const psa9 = psa9Est ?? c.psa9Avg ?? 0;
+  // Grading estimates only use PSA prices with a known source (see priceTrusted).
+  const gradingPricesOk = status !== "Raw" || (priceTrusted(c, "raw") && priceTrusted(c, "psa10"));
+  const known = status === "Raw" ? { ...c, psa9Avg: priceTrusted(c, "psa9") ? c.psa9Avg : null, psa10Avg: priceTrusted(c, "psa10") ? c.psa10Avg : null } : c;
+  const psa9Est = status === "Raw" ? estimatePsa9(known) : null;
+  const psa9 = psa9Est ?? known.psa9Avg ?? 0;
   // A raw card with no PSA 10 price yet borrows the PSA 9 one for its estimates; a slab never does.
-  const psa10 = c.psa10Avg ?? (status === "Graded" ? null : c.psa9Avg) ?? 0;
+  const psa10 = known.psa10Avg ?? (status === "Graded" ? null : known.psa9Avg) ?? 0;
 
   // A raw card's graded values are PSA prices; grading through BGS/CGC/TCG resells for less.
   const resale = status === "Raw" ? serviceResaleFactor(effectiveGradingService(c), c.sport) : 1;
@@ -465,14 +515,14 @@ function computeCard(c) {
 
   const rawGGR = isActive ? (status === "Graded" ? null : netRawSell - totalCost) : null;
   const psa9Eligible = isActive && (status === "Raw" || valueSlotForGrade(grade) === "psa9");
-  const psa9GGR = psa9Eligible ? netPsa9Sell - totalCost - futureGCost : null;
+  const psa9GGR = !gradingPricesOk ? null : psa9Eligible ? netPsa9Sell - totalCost - futureGCost : null;
 
   const psa10Eligible = isActive && (status === "Raw" || valueSlotForGrade(grade) === "psa10");
-  const psa10GGR = psa10Eligible ? netPsa10Sell - totalCost - futureGCost : null;
+  const psa10GGR = !gradingPricesOk ? null : psa10Eligible ? netPsa10Sell - totalCost - futureGCost : null;
 
 // 1. Calculate Graded EV (with PSA 8/below penalty on setGemRate)
   let gradedEV = null;
-  if (isActive && status !== "Graded") {
+  if (isActive && status !== "Graded" && gradingPricesOk) {
     const analysis = c.gradeAnalysis;
     const gemRate = c.setGemRate !== "" && c.setGemRate != null ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
     if (analysis) {
@@ -520,6 +570,9 @@ let sellDecision = "";
     sellDecision = "At Grading";
   } else if (status === "Graded") {
     sellDecision = gradedSellDecision(c, psa9GGR, psa10GGR);
+  } else if (!priceTrusted(c, "raw")) {
+    // No price with a known source, so no sell or grade call.
+    sellDecision = "Check Comps";
   } else {
     const minRoiThreshold = 0.20;
     const minDollarProfit = 3.00;
@@ -543,7 +596,7 @@ let sellDecision = "";
   const { modelDecision, manualHold, holdReviewDue, decision: heldDecision } = applyManualHold(c, sellDecision);
   sellDecision = heldDecision;
 
-  const gradeCall = status !== "Raw" || modelDecision === "Sell Raw First" ? "NO" : gradeWorthIt;
+  const gradeCall = status === "Raw" && !gradingPricesOk ? "NO DATA" : status !== "Raw" || modelDecision === "Sell Raw First" ? "NO" : gradeWorthIt;
 
   let sellPriority = 9;
   if (sellDecision === "") sellPriority = 9;
@@ -587,6 +640,7 @@ let sellDecision = "";
     ...c,
     holdingCost,
     totalCost,
+    gradingCostEstimated: gradingCostUnconfirmed(c),
     gradingTurnaroundDays,
     gradingDaysElapsed,
     gradingProgressPct,
@@ -625,10 +679,13 @@ function computePokemonCard(c) {
   const raw = c.rawAvg ?? 0;
   // No PSA 9 price (missing, or saved as $0) on a raw card: estimate one, so grading isn't judged
   // as if a 9 were worthless. Flagged as an estimate wherever it shows.
-  const psa9Est = status === "Raw" ? estimatePsa9(c) : null;
-  const psa9 = psa9Est ?? c.psa9Avg ?? 0;
+  // Grading estimates only use PSA prices with a known source (see priceTrusted).
+  const gradingPricesOk = status !== "Raw" || (priceTrusted(c, "raw") && priceTrusted(c, "psa10"));
+  const known = status === "Raw" ? { ...c, psa9Avg: priceTrusted(c, "psa9") ? c.psa9Avg : null, psa10Avg: priceTrusted(c, "psa10") ? c.psa10Avg : null } : c;
+  const psa9Est = status === "Raw" ? estimatePsa9(known) : null;
+  const psa9 = psa9Est ?? known.psa9Avg ?? 0;
   // A raw card with no PSA 10 price yet borrows the PSA 9 one for its estimates; a slab never does.
-  const psa10 = c.psa10Avg ?? (status === "Graded" ? null : c.psa9Avg) ?? 0;
+  const psa10 = known.psa10Avg ?? (status === "Graded" ? null : known.psa9Avg) ?? 0;
 
   // Graded values are PSA prices; CGC/TCG slabs resell for less (CGC holds up better for Pokémon).
   const resale = status === "Raw" ? serviceResaleFactor(effectiveGradingService(c), "Pokémon") : 1;
@@ -649,12 +706,12 @@ function computePokemonCard(c) {
   const futureGCost = status === "Raw" && isSelfGraded ? autoGradingCost : 0;
 
   const rawGGR = isActive ? (status === "Graded" ? null : netRawSell - totalCost) : null;
-  const psa9GGR = isActive ? netPsa9Sell - totalCost - futureGCost : null;
-  const psa10GGR = isActive ? netPsa10Sell - totalCost - futureGCost : null;
+  const psa9GGR = !gradingPricesOk ? null : isActive ? netPsa9Sell - totalCost - futureGCost : null;
+  const psa10GGR = !gradingPricesOk ? null : isActive ? netPsa10Sell - totalCost - futureGCost : null;
 
 // 1. Calculate Graded EV (with PSA 8/below penalty on setGemRate)
   let gradedEV = null;
-  if (isActive && status !== "Graded") {
+  if (isActive && status !== "Graded" && gradingPricesOk) {
     const analysis = c.gradeAnalysis;
     const gemRate = c.setGemRate !== "" && c.setGemRate != null ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
     if (analysis) {
@@ -692,7 +749,7 @@ function computePokemonCard(c) {
   }
 
 // 1. Define gradeCall
-  const gradeCall = status === "Raw" ? gradeWorthIt : "";
+  const gradeCall = status !== "Raw" ? "" : gradingPricesOk ? gradeWorthIt : "NO DATA";
 
   // 2. Sell Decision Tree
  let sellDecision = "";
@@ -706,6 +763,9 @@ function computePokemonCard(c) {
     sellDecision = "At Grading";
   } else if (status === "Graded") {
     sellDecision = gradedSellDecision(c, psa9GGR, psa10GGR);
+  } else if (!priceTrusted(c, "raw")) {
+    // No price with a known source, so no sell or grade call.
+    sellDecision = "Check Comps";
   } else {
     const minRoiThreshold = 0.20;
     const minDollarProfit = 3.00;
@@ -771,6 +831,7 @@ function computePokemonCard(c) {
     ...c,
     holdingCost,
     totalCost,
+    gradingCostEstimated: gradingCostUnconfirmed(c),
     gradingTurnaroundDays,
     gradingDaysElapsed,
     gradingProgressPct,
@@ -999,13 +1060,27 @@ function avgOfSales(a, b) {
   return (va + vb) / 2;
 }
 
-// Appends a new history point only when the tier's average actually changed —
-// re-saving unchanged values doesn't spam the trend with duplicate points.
-function appendHistoryIfChanged(history, oldVal, newVal, dateStr) {
+// Adds a price-history point. Re-saving the same value from the same source adds nothing, so
+// unchanged prices don't fill the trend with duplicates.
+function appendHistoryIfChanged(history, newVal, dateStr, source) {
   const h = history || [];
   if (newVal == null) return h;
-  if (oldVal === newVal) return h;
-  return [...h, { date: dateStr, value: newVal }];
+  const last = h[h.length - 1];
+  if (last && Number(last.value) === Number(newVal) && last.source === source) return h;
+  return [...h, { date: dateStr, value: newVal, source }];
+}
+
+// The latest run of history points from one source. Two sites rarely agree on a price, so comparing
+// across sources would show a change of source as a price move. Sold prices you typed or pasted
+// count as one source. Points saved before sources were tracked are never compared.
+function comparableHistory(history) {
+  const points = (history || []).filter((p) => p && Number(p.value) > 0);
+  const kind = (p) => (p.source === "pasted" ? "you" : p.source);
+  const last = points[points.length - 1];
+  if (!last || !last.source) return [];
+  let start = points.length - 1;
+  while (start > 0 && kind(points[start - 1]) === kind(last)) start--;
+  return points.slice(start);
 }
 
 // A recommended listing price once a card is ready to sell: market average plus a
@@ -1031,9 +1106,9 @@ function recommendedListing(card) {
   // the exact population and recent comps are public (PSA cert lookup, 130 Point), so buyers
   // won't pay a meaningful premium over what the card has actually been trading at.
   const basisMap = {
-    "Sell Raw First": { avg: card.rawAvg, be: card.rawBE, label: "Raw", markup: RAW_LIST_MARKUP, history: card.rawHistory },
-    "Sell PSA 9": { avg: card.psa9Avg, be: card.psa9BE, label: gradeSlotLabel(card, "psa9"), markup: GRADED_LIST_MARKUP, history: card.psa9History },
-    "Sell PSA 10": { avg: card.psa10Avg, be: card.psa10BE, label: gradeSlotLabel(card, "psa10"), markup: GRADED_LIST_MARKUP, history: card.psa10History },
+    "Sell Raw First": { avg: card.rawAvg, be: card.rawBE, label: "Raw", markup: RAW_LIST_MARKUP, history: comparableHistory(card.rawHistory) },
+    "Sell PSA 9": { avg: card.psa9Avg, be: card.psa9BE, label: gradeSlotLabel(card, "psa9"), markup: GRADED_LIST_MARKUP, history: comparableHistory(card.psa9History) },
+    "Sell PSA 10": { avg: card.psa10Avg, be: card.psa10BE, label: gradeSlotLabel(card, "psa10"), markup: GRADED_LIST_MARKUP, history: comparableHistory(card.psa10History) },
   };
   const basis = basisMap[card.sellDecision];
   if (!basis || basis.avg == null) return null;

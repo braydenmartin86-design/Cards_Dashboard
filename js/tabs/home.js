@@ -49,17 +49,6 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
   const soldItems = salesItems.filter((s) => s.status === "Sold");
   const recentRealised = soldItems.reduce((s, i) => s + (Number(i.realisedProfit) || 0), 0);
 
-  // CardSight's AI answers best about one specific card, so the starter questions are built
-  // from the most valuable cards still held.
-  const cardSightSuggestions = useMemo(() => {
-    const held = allEnriched
-      .filter((c) => c.status !== "Sold" && c.status !== "Listed" && c.player)
-      .sort((a, b) => b.totalCost - a.totalCost)
-      .slice(0, 3)
-      .map((c) => `What has the ${[c.card, c.player, c.cardNum].filter(Boolean).join(" ")}${c.grade ? ` ${c.grade}` : ""} sold for recently?`);
-    return held.length ? held : ["What has the 2023 Prizm Victor Wembanyama #136 sold for recently?"];
-  }, [allEnriched]);
-
   const postedInPeriod = countPostedInPeriod(contentPlan, contentGoal.period);
   const goalHit = postedInPeriod >= contentGoal.count;
 
@@ -72,9 +61,7 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
         <Stat label="Overall ROI" value={fmtPct(portfolioTotals.overallROI)} color={portfolioTotals.overallROI >= 0 ? "#4E8B6B" : "#B4472E"} />
       </div>
 
-      <AskCardSight suggestions={cardSightSuggestions} />
 
-      <TargetAlertsBanner targets={targets} setTab={setTab} />
 
       <ListingAlerts allEnriched={allEnriched} setTab={setTab} />
 
@@ -193,7 +180,7 @@ function daysHeld(card) {
 function currentMarketValue(card) {
   const g = String(card.grade || "").toLowerCase();
   if (card.status === "Graded" || card.grade) return g ? ownGradeValue(card) : null;
-  return card.rawAvg ?? null;
+  return priceTrusted(card, "raw") ? card.rawAvg : null;
 }
 
 function agingAdvice(card) {
@@ -289,7 +276,7 @@ function heldTier(c) {
 
 function priceMoveFor(c) {
   const tier = heldTier(c);
-  const points = ((tier && tier.history) || []).filter((p) => p && Number(p.value) > 0);
+  const points = comparableHistory(tier && tier.history);
   if (points.length < 2) return null;
   const last = points[points.length - 1];
   const prev = points[points.length - 2];
@@ -336,7 +323,7 @@ function PriceMoves({ cards, pokemonCards, setTab }) {
           {moves.length > 0 && ` ${ups} up · ${moves.length - ups} down.`} Something to review, not an automatic sell.
         </div>
         {moves.length === 0 ? (
-          <EmptyRow text="No big moves. Keep comps fresh with Update all comps (the coloured day tags show which cards are behind)." />
+          <EmptyRow text="No big moves. This compares prices from the same source, so it fills in from your second Hobby Card Index import." />
         ) : (
           moves.slice(0, 8).map((m) => {
             const advice = priceMoveAdvice(m);

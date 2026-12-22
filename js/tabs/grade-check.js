@@ -46,8 +46,6 @@ Respond with ONLY valid JSON, no markdown fences, no commentary outside the JSON
 {"centering":"short assessment","corners":"short assessment","edges":"short assessment","surface":"short assessment","predictedGradeLow":number,"predictedGradeHigh":number,"psa10Prob":number,"psa9Prob":number,"belowProb":number,"confidence":"Low"|"Medium"|"High","keyIssues":["short phrase", "short phrase"],"obstruction":"none, or what's blocked and by what (toploader glare, sticker, etc.)","summary":"one or two sentences"}
 psa10Prob + psa9Prob + belowProb must sum to 1. predictedGradeLow/High are PSA-scale numbers (1-10). If a sticker or heavy glare blocks meaningful assessment of any area, confidence must be "Low" regardless of how clean the visible parts look.`;
 
-const TREND_PROJECTION_CAP = 0.2;
-
 function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
   const [images, setImages] = useState([]);
   const [analyzing, setAnalyzing] = useState(false);
@@ -101,8 +99,8 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
   const linkedCard = linkedId ? allCards.find((c) => c.id === linkedId) : null;
   const compsAge = linkedCard ? compsAgeDays(linkedCard) : null;
 
-  // Comps found from CardSight fill the form, and are saved to the linked card too.
-  function applyComps({ values, details, trend }) {
+  // Comps fill the form, and are saved to the linked card too.
+  function applyComps({ values, details, sources }) {
     setForm((f) => ({
       ...f,
       rawAvg: values.raw ?? f.rawAvg,
@@ -111,7 +109,7 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     }));
     if (linkedCard && onUpdateCardIn) {
       const { _src, ...card } = linkedCard;
-      const updated = cardWithCompValues(card, values, details, trend);
+      const updated = cardWithCompValues(card, values, details, sources);
       onUpdateCardIn(_src, card.id, updated);
     }
   }
@@ -192,22 +190,9 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     };
     const recommendation = recommend(gradedProfit);
 
-    // Grading takes months. If the card's price trend keeps going the way it has over the last
-    // 12 weeks, the graded sale happens at a different price than today's comps.
     const waitDays = estimateGradingTurnaroundDays(form.gradingService, Math.max(psa9Avg ?? 0, psa10Avg ?? 0, rawAvg ?? 0));
-    const trendPoints = linkedCard && linkedCard.priceTrend && linkedCard.priceTrend.points;
-    const trendPct = trendChangePct(trendPoints);
-    let trendAdjusted = null;
-    if (trendPct != null && waitDays && expectedRevenue != null) {
-      const perDay = trendPct / (trendPoints.length * 7);
-      // Stretching 12 weeks of trend over many months gets unrealistic fast, so it's capped.
-      const projected = perDay * waitDays;
-      const moveByThen = Math.max(-TREND_PROJECTION_CAP, Math.min(TREND_PROJECTION_CAP, projected));
-      const profit = expectedRevenue * (1 + moveByThen) - totalCostGraded;
-      trendAdjusted = { moveByThen, capped: moveByThen !== projected, profit, recommendation: recommend(profit) };
-    }
 
-    return { rawProfit, gradedProfit, expectedRevenue, gCost, totalCostGraded, recommendation, waitDays, trendAdjusted };
+    return { rawProfit, gradedProfit, expectedRevenue, gCost, totalCostGraded, recommendation, waitDays };
   }, [result, form, linkedCard]);
 
   return (
@@ -284,7 +269,6 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
           card={linkedCard || { id: "gradecheck", player: form.player, card: form.card, cardNum: "", sport: "" }}
           grade={null}
           title="🔄 Update Comps"
-          savedTrend={linkedCard && linkedCard.priceTrend}
           updatedAt={linkedCard && linkedCard.compsUpdatedAt}
           onApply={applyComps}
         />
@@ -381,20 +365,6 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
                     <div>
                       ⏳ Expected wait with {form.gradingService}: about {ev.waitDays >= 60 ? `${Math.round(ev.waitDays / 30)} months` : `${ev.waitDays} days`} before you can sell graded — selling raw gets you paid now.
                     </div>
-                  ) : null}
-                  {ev.trendAdjusted ? (
-                    <div>
-                      📈 Price trend: {trendChangeText(linkedCard.priceTrend.points).replace(/^ · /, "")}. If it keeps moving like that, prices would be about{" "}
-                      {ev.trendAdjusted.moveByThen >= 0 ? "+" : "−"}
-                      {Math.round(Math.abs(ev.trendAdjusted.moveByThen) * 100)}%{ev.trendAdjusted.capped ? " (capped)" : ""} by the time it's graded →{" "}
-                      <span style={{ fontWeight: 700, color: ev.trendAdjusted.profit >= 0 ? "#4E8B6B" : "#B4472E" }}>{fmtMoney(ev.trendAdjusted.profit)}</span> expected profit if graded.
-                      {ev.trendAdjusted.recommendation !== ev.recommendation && (
-                        <span style={{ color: "#C9A227" }}> With the trend, the call becomes "{ev.trendAdjusted.recommendation}".</span>
-                      )}
-                      <div style={{ fontSize: 11, color: "#6B7180" }}>Trends don't always continue — treat this as a warning sign, not a forecast.</div>
-                    </div>
-                  ) : linkedCard ? (
-                    <div style={{ fontSize: 11, color: "#6B7180" }}>No price trend saved for this card yet — "Update Comps" → "CardSight Comps" above fetches one when CardSight can match the card.</div>
                   ) : null}
                 </div>
               </div>

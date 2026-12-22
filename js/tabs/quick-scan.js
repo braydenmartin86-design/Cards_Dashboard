@@ -31,6 +31,7 @@ function QuickScan({ setBuyList, onAddToCollection }) {
   const [cards, setCards] = useState(null);
   const [index, setIndex] = useState(0);
   const [values, setValues] = useState({}); // { raw, psa9, psa10 } in A$ from comps
+  const [valueSources, setValueSources] = useState({}); // where each one came from
   const [asking, setAsking] = useState("");
   const [paid, setPaid] = useState("");
   const [done, setDone] = useState(null); // "buy" | "collection"
@@ -59,7 +60,7 @@ function QuickScan({ setBuyList, onAddToCollection }) {
     setImage(img);
     setScanning(true);
     try {
-      const res = await callDualEngineIdentify(img.base64, img.mediaType, LOT_SCANNER_PROMPT);
+      const res = await identifyCardsFromPhoto(img.base64, img.mediaType, LOT_SCANNER_PROMPT);
       const found = (res.cards || []).map((c) => ({ ...c, player_name: c.player_name || c.player || "Unknown Player" }));
       if (!found.length) throw new Error("No card recognised — try again closer, flat on, with less glare.");
       setCards(found);
@@ -116,7 +117,12 @@ function QuickScan({ setBuyList, onAddToCollection }) {
     if (values.raw != null) newCard.rawAvg = values.raw;
     if (values.psa9 != null) newCard.psa9Avg = values.psa9;
     if (values.psa10 != null) newCard.psa10Avg = values.psa10;
-    if (Object.keys(values).length) newCard.compsUpdatedAt = new Date().toISOString().slice(0, 10);
+    if (Object.keys(values).length) {
+      const today = new Date().toISOString().slice(0, 10);
+      newCard.compsUpdatedAt = today;
+      newCard.priceInfo = Object.assign({}, newCard.priceInfo, ...Object.keys(values).map((k) => stampPriceInfo(null, [k], valueSources[k] || "you", today)));
+      if (newCard.grade) newCard.compsGrade = newCard.grade;
+    }
     onAddToCollection([newCard]);
     setDone("collection");
   }
@@ -243,8 +249,9 @@ function QuickScan({ setBuyList, onAddToCollection }) {
             grade={grade}
             title="🔄 Comps"
             defaultOpen
-            onApply={({ values: v }) => {
+            onApply={({ values: v, sources }) => {
               setValues((prev) => ({ ...prev, ...v }));
+              setValueSources((prev) => ({ ...prev, ...sources }));
               setDone(null);
             }}
           />

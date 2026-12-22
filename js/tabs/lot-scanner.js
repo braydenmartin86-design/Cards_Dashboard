@@ -58,7 +58,9 @@ function lotCardToCollectionCard(card, cost, lotName) {
   const value = Number(card.estimated_value_aud) || null;
   const parallel = /^base$/i.test(String(card.parallel_or_variant || "").trim()) ? "" : card.parallel_or_variant || "";
   const printRun = (String(parallel).match(/\/\s*(\d{1,4})\b/) || [])[1];
-  const verified = card._priceSource && !card._priceSource.startsWith("Gemini");
+  // Typed in by you, or an AI guess (which never drives a sell or grade call).
+  const typed = card.value_confidence === "Manual";
+  const priceSlot = grade ? gradeKey : "raw";
   return {
     id: crypto.randomUUID(),
     player: card.player_name || "Unknown card",
@@ -90,7 +92,9 @@ function lotCardToCollectionCard(card, cost, lotName) {
       parallel_or_variant: card.parallel_or_variant || "Base",
       card_number: (card.card_number || "").toString().replace(/^#/, ""),
     },
-    compsUpdatedAt: verified ? today : undefined,
+    compsUpdatedAt: value != null ? today : undefined,
+    priceInfo: value != null && priceSlot ? stampPriceInfo(null, [priceSlot], typed ? "you" : "ai", today) : undefined,
+    compsGrade: typed && grade ? grade : undefined,
     fromLot: lotName || "Lot scan",
     actualSellPrice: null,
     datePurchased: today,
@@ -214,7 +218,7 @@ function LotScanner({ setTargets, setBuyList, savedScans, setSavedScans, onAddTo
 
   try {
     const firstImage = images[0];
-    const engineResponse = await callDualEngineIdentify(
+    const engineResponse = await identifyCardsFromPhoto(
       firstImage.base64, 
       firstImage.mediaType, 
       LOT_SCANNER_PROMPT
@@ -267,7 +271,7 @@ function LotScanner({ setTargets, setBuyList, savedScans, setSavedScans, onAddTo
   // Prices one card and stores the result on it. Returns the verification result.
   async function verifyCard(index, card) {
     setVerifyingIndex(index);
-    const res = await verifyPriceWithCardSight(card);
+    const res = await estimatePriceWithAi(card);
     if (res.success && res.priceAud) {
       setResults((prevResults) => {
         const updated = [...prevResults];
@@ -290,11 +294,11 @@ function LotScanner({ setTargets, setBuyList, savedScans, setSavedScans, onAddTo
   async function handleVerifyCard(index, card) {
     const res = await verifyCard(index, card);
     if (!(res.success && res.priceAud)) {
-      alert(`CardSight Valuation: ${res.error || "Could not find live comp price."}`);
+      alert(res.error || "Couldn't estimate this card.");
     }
   }
 
-  // One click for the whole lot. Cards run one at a time to stay under CardSight's rate limit;
+  // One click for the whole lot. Cards run one at a time;
   // a card that fails is skipped (keeping its old value) and counted instead of interrupting.
   async function verifyAll() {
     if (!results || results.length === 0 || verifyAllProgress) return;
@@ -349,7 +353,6 @@ function LotScanner({ setTargets, setBuyList, savedScans, setSavedScans, onAddTo
   const profitRate = Math.max(0, Number(targetProfitPct) || 0) / 100;
   const netAfterSelling = totalGrossValue * (1 - LOT_SELLING_FEE_PCT) - (Number(lotShipping) || 0);
   const recommendedOffer = Math.max(0, netAfterSelling / (1 + profitRate));
-  const verifiedCount = (results || []).filter((c) => c._priceSource && !c._priceSource.startsWith("Gemini")).length;
 
   const lotTotalCost = (Number(lotCost) || 0) + (Number(lotShipping) || 0);
   const lotAllocation = results && results.length && lotCost !== "" ? allocateLotCost(results, lotTotalCost) : null;
@@ -488,14 +491,14 @@ function LotScanner({ setTargets, setBuyList, savedScans, setSavedScans, onAddTo
             <div style={{ border: "1px solid #2C303B", borderRadius: 10, padding: "16px 18px", marginBottom: 16, background: "#191B22" }}>
               <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 14 }}>
                 <button className="btnPrimary" type="button" onClick={verifyAll} disabled={Boolean(verifyAllProgress) || verifyingIndex != null}>
-                  ⚡ {verifyAllProgress ? `Verifying ${verifyAllProgress.done + 1} of ${verifyAllProgress.total}…` : "Verify all prices"}
+                  ⚡ {verifyAllProgress ? `Estimating ${verifyAllProgress.done + 1} of ${verifyAllProgress.total}…` : "Re-estimate all with AI"}
                 </button>
                 <span style={{ fontSize: 12, color: "#8B90A0" }}>
                   {verifyAllProgress
-                    ? "Checking CardSight sold listings one card at a time."
+                    ? "Asking Gemini for one estimate at a time."
                     : verifyAllSummary
-                    ? `Done: ${verifyAllSummary.soldComps} priced from sold listings, ${verifyAllSummary.estimates} AI estimate${verifyAllSummary.estimates === 1 ? "" : "s"}${verifyAllSummary.failed ? `, ${verifyAllSummary.failed} couldn't be priced` : ""}.`
-                    : `${verifiedCount} of ${results.length} cards priced from sold listings.`}
+                    ? `Done: ${verifyAllSummary.estimates} AI estimate${verifyAllSummary.estimates === 1 ? "" : "s"}${verifyAllSummary.failed ? `, ${verifyAllSummary.failed} couldn't be estimated` : ""}.`
+                    : "These are rough guesses. Check sold prices before you buy."}
                 </span>
               </div>
               <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, marginBottom: 12, alignItems: "end" }}>
@@ -524,7 +527,7 @@ function LotScanner({ setTargets, setBuyList, savedScans, setSavedScans, onAddTo
                 />
               </div>
               <div style={{ fontSize: 11, color: "#C9A227", lineHeight: 1.6 }}>
-                ⚠️ Cards marked ✓ CardSight are priced from recent sold listings; everything else is an AI best-guess. Check the listing titles on expensive cards before committing to buy.
+                ⚠️ Every value here is an AI guess unless you typed it in. Check eBay sold listings on the expensive cards before you commit to buy.
               </div>
 
               <div style={{ borderTop: "1px solid #24272F", marginTop: 12, paddingTop: 12 }}>
@@ -658,9 +661,9 @@ function LotScannerCard({ card, added, isVerifying, onVerify, onAddBuy, onAddTar
               fontSize: 9.5,
               padding: "2px 6px",
               borderRadius: 4,
-              background: card._engineSource.includes("CardSight") ? "#2FA89A22" : "#C9A22722",
-              color: card._engineSource.includes("CardSight") ? "#2FA89A" : "#C9A227",
-              border: `1px solid ${card._engineSource.includes("CardSight") ? "#2FA89A40" : "#C9A22740"}`,
+              background: "#C9A22722",
+              color: "#C9A227",
+              border: `1px solid ${"#C9A22740"}`,
               display: "inline-block",
             }}
           >
@@ -783,7 +786,7 @@ function LotScannerCard({ card, added, isVerifying, onVerify, onAddBuy, onAddTar
           onClick={onVerify}
           disabled={isVerifying}
         >
-          {isVerifying ? "Verifying..." : "⚡ Verify Price (CardSight)"}
+          {isVerifying ? "Estimating..." : "🤖 AI estimate"}
         </button>
         <button className="btnSecondary" style={{ fontSize: 11.5, padding: "5px 10px" }} onClick={() => setEditing((v) => !v)}>
           {editing ? "Done editing" : "✏️ Edit details"}

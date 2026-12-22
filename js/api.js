@@ -1,4 +1,4 @@
-// Supabase client + Gemini / CardSight edge-function calls.
+// Supabase client, Gemini calls, and matching for pasted sold listings.
 
 // Supabase URL and anon key are set once, in index.html.
 let supabaseClient = null;
@@ -37,7 +37,7 @@ Return ONLY a valid JSON array of objects with keys: "id" (unique string), "titl
 const SUPABASE_URL = window.SUPABASE_URL;
 const SUPABASE_ANON_KEY = window.SUPABASE_ANON_KEY;
 // ===== USD → AUD exchange rate =====
-// CardSight prices are in US$. The live rate is fetched once a day (no API key needed) and
+// Some prices (Hobby Card Index, Pokémon, US eBay) are in US$. The live rate is fetched once a day (no API key needed) and
 // cached in this browser; until it arrives — or if both sources are down — the last cached
 // rate is used, and failing that the fixed fallback.
 const USD_TO_AUD_FALLBACK = 1.44;
@@ -147,26 +147,7 @@ function compressImageForApi(base64Image, maxDimension = 900, quality = 0.65) {
 }
 
 // Convert Base64 data string to a binary Blob
-function base64ToBlob(base64Data, mimeType = "image/jpeg") {
-  const cleanBase64 = base64Data.includes(",") ? base64Data.split(",")[1] : base64Data;
-  const byteCharacters = atob(cleanBase64);
-  const byteArrays = [];
-
-  for (let offset = 0; offset < byteCharacters.length; offset += 512) {
-    const slice = byteCharacters.slice(offset, offset + 512);
-    const byteNumbers = new Array(slice.length);
-    for (let i = 0; i < slice.length; i++) {
-      byteNumbers[i] = slice.charCodeAt(i);
-    }
-    const byteArray = new Uint8Array(byteNumbers);
-    byteArrays.push(byteArray);
-  }
-
-  return new Blob(byteArrays, { type: mimeType });
-}
-
-async function callDualEngineIdentify(base64Image, mediaType = "image/jpeg", fallbackPrompt = "") {
-  // 1. Primary Engine: Gemini AI (Fast, accurate OCR reading for single cards & lot photos)
+async function identifyCardsFromPhoto(base64Image, mediaType = "image/jpeg", fallbackPrompt = "") {
   try {
     const compressedForGemini = await compressImageForApi(base64Image, 1000, 0.70);
     const cleanGeminiBase64 = compressedForGemini.includes(",") ? compressedForGemini.split(",")[1] : compressedForGemini;
@@ -207,83 +188,14 @@ async function callDualEngineIdentify(base64Image, mediaType = "image/jpeg", fal
     }
     throw new Error("Gemini returned no valid card details.");
   } catch (geminiErr) {
-    console.warn("Gemini AI Primary scan failed/timed out. Switching to CardSight AI Backup...", geminiErr);
-
-    // 2. Secondary Engine Backup: CardSight Proxy
-    try {
-      const anonKey = window.SUPABASE_ANON_KEY;
-      const compressedDataUrl = await compressImageForApi(base64Image, 1200, 0.85);
-      const imageBlob = base64ToBlob(compressedDataUrl, "image/jpeg");
-
-      const formData = new FormData();
-      formData.append("file", imageBlob, "scan.jpg");
-      formData.append("endpoint", "/identify/card");
-
-      const response = await fetch(`${SUPABASE_URL}/functions/v1/cardsight-proxy`, {
-        method: "POST",
-        headers: {
-          "apikey": anonKey,
-          "Authorization": `Bearer ${anonKey}`,
-        },
-        body: formData,
-      });
-
-      const wrapper = await response.json();
-      const data = wrapper.raw || wrapper;
-
-      function findCardObject(obj) {
-        if (!obj || typeof obj !== "object") return null;
-        const playerCandidate = obj.player_name || obj.player || obj.name || obj.title || null;
-        const set = obj.set_name || obj.set || null;
-        const price = obj.estimated_value || obj.market_price || obj.price || null;
-
-        if (playerCandidate && !["PSA", "BGS", "SGC"].includes(String(playerCandidate).toUpperCase())) {
-          return {
-            player_name: playerCandidate,
-            sport: obj.sport || "NBA",
-            year: obj.year || "",
-            set_name: set || "",
-            card_number: obj.card_number || "",
-            parallel_or_variant: obj.parallel || "Base",
-            is_graded: Boolean(obj.grade),
-            grade: obj.grade || null,
-            grading_company: obj.grading_company || null,
-            ebay_search_query: `${playerCandidate} ${set || ''}`.trim(),
-            estimated_value_aud: convertUsdToAud(price),
-            value_confidence: "High",
-          };
-        }
-
-        for (const key of Object.keys(obj)) {
-          if (typeof obj[key] === "object" && obj[key] !== null) {
-            const res = findCardObject(obj[key]);
-            if (res) return res;
-          }
-        }
-        return null;
-      }
-
-      const backupCard = findCardObject(data);
-      if (backupCard) {
-        return { source: "CardSight AI (Backup)", cards: [backupCard] };
-      }
-      throw new Error("CardSight backup also returned no card details.");
-    } catch (cardSightErr) {
-      console.error("Both engines failed to identify the card photo:", cardSightErr);
-      throw new Error("Rate limit reached or clear card features not detected. Please wait 10 seconds and try again.");
-    }
+    console.error("Gemini couldn't identify the card photo:", geminiErr);
+    throw new Error("The card photo couldn't be read. Wait 10 seconds and try again, or use a sharper, closer photo.");
   }
 }
 
-// ===== CardSight price verification =====
-// Gemini identifies the card from the photo (player, year, set, number, parallel, grade). That
-// text is searched against CardSight's sold-listing data (/pricing/search) — no image goes to
-// CardSight. Only completed auctions that clearly match the same card are kept, and the market
-// value is the average of the 3 most recent sales, or the most recent sale if fewer exist.
-
 // ===== eBay listing lookup =====
 // A pasted eBay link → the listing's details, via the `ebay-item` Supabase function (eBay's
-// official Browse API). Doesn't use any CardSight calls.
+// official Browse API).
 async function fetchEbayListing(url) {
   const anonKey = window.SUPABASE_ANON_KEY;
   let response;
@@ -478,100 +390,6 @@ async function fetchPokemonPrices(details) {
   };
 }
 
-// ===== CardSight quota =====
-// When the account's monthly API calls run out, CardSight answers every request with an
-// "account is inactive" error. Once that's seen, CardSight calls are paused (for this browser,
-// until tomorrow or until "Check again") so bulk updates and target checks stop straight away
-// instead of failing card by card.
-const CARDSIGHT_QUOTA_KEY = "cardflip_ev_cardsight_quota_v1";
-const CARDSIGHT_QUOTA_PATTERN = /inactive|run out of monthly|monthly api calls|quota|subscription/i;
-const QUOTA_ERROR_CODE = "CARDSIGHT_QUOTA";
-
-let cardSightQuota = (() => {
-  try {
-    const saved = JSON.parse(localStorage.getItem(CARDSIGHT_QUOTA_KEY) || "null");
-    if (saved && saved.date === new Date().toISOString().slice(0, 10)) return saved;
-  } catch (e) {}
-  return null;
-})();
-const cardSightQuotaListeners = new Set();
-
-function onCardSightQuotaChange(listener) {
-  cardSightQuotaListeners.add(listener);
-  return () => cardSightQuotaListeners.delete(listener);
-}
-
-function setCardSightQuota(value) {
-  cardSightQuota = value;
-  try {
-    if (value) localStorage.setItem(CARDSIGHT_QUOTA_KEY, JSON.stringify(value));
-    else localStorage.removeItem(CARDSIGHT_QUOTA_KEY);
-  } catch (e) {}
-  cardSightQuotaListeners.forEach((l) => l(value));
-}
-
-function quotaError() {
-  const err = new Error("CardSight's monthly API calls are used up, so CardSight lookups are paused until your quota resets.");
-  err.code = QUOTA_ERROR_CODE;
-  return err;
-}
-
-function isQuotaError(e) {
-  return Boolean(e && e.code === QUOTA_ERROR_CODE);
-}
-
-// Clears the pause and makes one cheap call to see if the quota is back.
-async function recheckCardSightQuota() {
-  setCardSightQuota(null);
-  try {
-    await callCardSightProxy({ endpoint: "/pricing/search", method: "GET", query: { q: "Michael Jordan", limit: 1 } });
-    return true;
-  } catch (e) {
-    return !isQuotaError(e);
-  }
-}
-
-async function callCardSightProxy(body, attempt = 0) {
-  if (cardSightQuota) throw quotaError();
-  const anonKey = window.SUPABASE_ANON_KEY;
-  const isForm = body instanceof FormData;
-  const response = await fetch(`${SUPABASE_URL}/functions/v1/cardsight-proxy`, {
-    method: "POST",
-    headers: {
-      "apikey": anonKey,
-      "Authorization": `Bearer ${anonKey}`,
-      ...(isForm ? {} : { "Content-Type": "application/json" }),
-    },
-    body: isForm ? body : JSON.stringify(body),
-  });
-
-  if (response.status === 429) {
-    // CardSight is asking us to slow down: wait 2s, then 4s, before giving up.
-    if (attempt < 2) {
-      await new Promise((resolve) => setTimeout(resolve, 2000 * (attempt + 1)));
-      return callCardSightProxy(body, attempt + 1);
-    }
-    throw new Error("CardSight's rate limit was reached. Please wait a few seconds before retrying.");
-  }
-  let wrapper = null;
-  try {
-    wrapper = await response.json();
-  } catch (e) {}
-  if (!response.ok) {
-    const detail = wrapper && (wrapper.error || wrapper.message);
-    if ((response.status === 402 || response.status === 403) && CARDSIGHT_QUOTA_PATTERN.test(String(detail || ""))) {
-      setCardSightQuota({ date: new Date().toISOString().slice(0, 10), message: String(detail) });
-      throw quotaError();
-    }
-    throw new Error(`CardSight returned status ${response.status}${detail ? `: ${detail}` : ""}`);
-  }
-  // Older proxy versions wrapped identify replies as { raw: ... }. Pricing replies have their
-  // own `raw` section (raw-card sales), so only unwrap when it really is a wrapped identify reply.
-  const data = (wrapper && wrapper.raw && wrapper.raw.detections ? wrapper.raw : wrapper) || {};
-  if (data.error && !data.detections && !data.raw && !data.graded) throw new Error(String(data.error));
-  return data;
-}
-
 function normalizeCardText(s) {
   return String(s || "").toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^a-z0-9]+/g, " ").trim();
 }
@@ -604,7 +422,7 @@ function summarizeSales(sales, label, pricedAs, count = COMPS_TO_AVERAGE) {
   };
 }
 
-// Sellers often list many copies of one card at once. CardSight doesn't say who sold what, so
+// Sellers often list many copies of one card at once. The listings don't say who sold what, so
 // sales on the same day with near-identical titles are treated as one seller's batch, and only
 // the first is counted.
 function onePerSellerPerDay(sales) {
@@ -685,123 +503,6 @@ function cardProfile(card) {
   };
 }
 
-// Search queries. CardSight's title search only returns listings containing every word, and at
-// most 100 of them ranked by relevance. So several searches run together and their results are
-// merged: narrow ones (adding the grade or parallel words) surface the exact card when a broad
-// search's top 100 is crowded out by other versions, while the broad one catches sellers who
-// worded the grade or parallel differently. The strict filter then decides what counts.
-// `fallback` runs only if nothing matched (e.g. Gemini's year is off by a season).
-function cardSearchQueries(card) {
-  const p = cardProfile(card);
-  const join = (parts) => parts.join(" ").replace(/\s+/g, " ").trim();
-  // "RC"/"Rookie" are often left out of titles, and every query word has to appear.
-  const setText = String(card.set_name || "").replace(/\b(rc|rookie cards?|rookie)\b/gi, " ");
-  const base = join([p.year, setText, card.player_name]);
-  const primary = [base];
-  if (p.grade) primary.unshift(join([base, p.grade.company, p.grade.value]));
-  // As printed ("FP-GWI"), minus a Pokémon set size ("/197").
-  const numberText = String(card.card_number || "").replace(/^\s*#/, "").replace(/\s*\/\s*\d+\s*$/, "").trim();
-  if (p.number) primary.unshift(join([base, `#${numberText}`]));
-  if (!p.isBase) primary.unshift(join([base, p.variant]));
-  // Pokémon titles rarely spell out the rarity, so also search by name and number alone.
-  if (p.pokemon && p.number) primary.push(join([card.player_name, numberText]));
-  const label = join([base, p.number ? `#${p.number}` : "", p.variant, p.grade ? `${p.grade.company || ""} ${p.grade.value}` : "Raw"]);
-  return { primary: [...new Set(primary)], fallback: join([setText, card.player_name]), label };
-}
-
-// ===== CardSight search cache =====
-// Identical CardSight searches within a few days reuse the saved answer instead of spending
-// another API call (e.g. verifying a lot, then updating comps on the same cards). Kept short-term
-// and small, as CardSight's terms allow: only the fields the app uses, at most 40 searches, in
-// this browser only.
-const CARDSIGHT_CACHE_KEY = "cardflip_ev_cardsight_cache_v1";
-const CARDSIGHT_CACHE_DAYS = 7;
-const CARDSIGHT_CACHE_MAX = 40;
-
-function readCardSightCache() {
-  try {
-    return JSON.parse(localStorage.getItem(CARDSIGHT_CACHE_KEY) || "{}");
-  } catch (e) {
-    return {};
-  }
-}
-
-function writeCardSightCache(cache) {
-  let entries = Object.entries(cache).sort((a, b) => b[1].t - a[1].t).slice(0, CARDSIGHT_CACHE_MAX);
-  // If browser storage is full, keep dropping the oldest searches until it fits.
-  while (entries.length) {
-    try {
-      localStorage.setItem(CARDSIGHT_CACHE_KEY, JSON.stringify(Object.fromEntries(entries)));
-      return;
-    } catch (e) {
-      entries = entries.slice(0, Math.floor(entries.length / 2));
-    }
-  }
-}
-
-// Just the fields the comp matching uses, to keep the cache small.
-function slimPricingResults(data) {
-  return {
-    results: (data.results || []).map((r) => ({
-      title: r.title,
-      price: r.price,
-      date: r.date,
-      listing_type: r.listing_type,
-      url: r.url,
-      parallel_id: r.parallel_id,
-      parallel_name: r.parallel_name,
-      matched_card: r.matched_card
-        ? { card_id: r.matched_card.card_id, number: r.matched_card.number, set: r.matched_card.set && { year: r.matched_card.set.year, release: r.matched_card.set.release, name: r.matched_card.set.name } }
-        : null,
-      grade: r.grade ? { company_name: r.grade.company_name, grade_value: r.grade.grade_value, grade_id: r.grade.grade_id } : null,
-    })),
-  };
-}
-
-// A CardSight GET that reuses an identical request from the last `maxAgeDays` days.
-// `stats` (optional) counts { fresh, cached, oldestCachedDays } for "reused" notes in the UI.
-async function cardSightGetCached(endpoint, query, maxAgeDays = CARDSIGHT_CACHE_DAYS, stats) {
-  const key = `${endpoint}?${Object.keys(query).sort().map((k) => `${k}=${query[k]}`).join("&")}`;
-  const cache = readCardSightCache();
-  const hit = cache[key];
-  const ageDays = hit ? (Date.now() - hit.t) / 86400000 : Infinity;
-  if (hit && ageDays < maxAgeDays) {
-    if (stats) {
-      stats.cached += 1;
-      stats.oldestCachedDays = Math.max(stats.oldestCachedDays || 0, Math.floor(ageDays));
-    }
-    return hit.data;
-  }
-  const data = await callCardSightProxy({ endpoint, method: "GET", query });
-  if (stats) stats.fresh += 1;
-  cache[key] = { t: Date.now(), data: endpoint === "/pricing/search" ? slimPricingResults(data) : data };
-  writeCardSightCache(cache);
-  return data;
-}
-
-// Runs the searches one after another (firing them at once trips CardSight's rate limit) and
-// merges their results, skipping listings already in `existing`. Searches made in the last
-// 7 days are reused unless `fresh` is set.
-async function fetchSoldListings(queries, existing = [], { fresh = false, stats } = {}) {
-  const responses = [];
-  for (const q of queries) {
-    responses.push(await cardSightGetCached("/pricing/search", { q, listing_type: "auction", limit: 100 }, fresh ? 0 : CARDSIGHT_CACHE_DAYS, stats));
-  }
-  const keyOf = (r) => `${r.url || r.title}|${r.date}|${r.price}`;
-  const seen = new Set(existing.map(keyOf));
-  const results = [...existing];
-  for (const data of responses) {
-    for (const r of data.results || []) {
-      const key = keyOf(r);
-      if (!seen.has(key)) {
-        seen.add(key);
-        results.push(r);
-      }
-    }
-  }
-  return results;
-}
-
 function listingCardNumber(r) {
   const m = String(r.title || "").match(/#\s*([A-Za-z0-9-]+)/);
   if (m) return cardNumberKey(m[1]);
@@ -810,7 +511,7 @@ function listingCardNumber(r) {
 
 // Keep only sold listings that clearly are this card — same player, year, set, card number,
 // parallel, grade, and auto/relic status.
-// The names a grading company goes by in listing titles and CardSight's grade data, lowercased.
+// The names a grading company goes by in listing titles , lowercased.
 const GRADER_ALIASES = {
   bgs: ["bgs", "beckett"],
   beckett: ["bgs", "beckett"],
@@ -824,7 +525,7 @@ function graderNames(company) {
 
 function filterSoldListings(card, results, q) {
   const p = cardProfile(card);
-  // Sellers and CardSight name some graders more than one way ("Beckett 9.5" is a BGS 9.5).
+  // Sellers name some graders more than one way ("Beckett 9.5" is a BGS 9.5).
   // The value can't run on into a decimal, so a BGS 9 search doesn't take BGS 9.5 sales.
   const companyNames = p.grade && p.grade.company ? graderNames(p.grade.company) : [];
   const gradeInTitle = p.grade
@@ -832,7 +533,7 @@ function filterSoldListings(card, results, q) {
     : null;
   const mostOf = (tokens, hay) => tokens.filter((t) => hay.includes(t)).length >= Math.ceil((tokens.length * 2) / 3);
 
-  // Why listings were rejected, so a "no sales" result can say whether CardSight had nothing
+  // Why listings were rejected, so a "no sales" result can say whether the paste had nothing
   // or the filter ruled everything out.
   const rejected = {};
   const reject = (reason) => {
@@ -938,80 +639,41 @@ function filterSoldListings(card, results, q) {
 function describeNoSales(searches) {
   const best = searches.reduce((a, b) => (b.diag.total > a.diag.total ? b : a), searches[0]);
   if (!best || best.diag.total === 0) {
-    return `CardSight returned no sold listings at all for "${searches[0].q}" — it most likely doesn't have sales data for this card.`;
+    return "No sales could be read from your paste.";
   }
   const reasons = Object.entries(best.diag.rejected)
     .sort((a, b) => b[1] - a[1])
     .map(([reason, count]) => `${count} ${reason}`)
     .join(", ");
-  return `CardSight returned ${best.diag.total} sold listing${best.diag.total === 1 ? "" : "s"} for "${best.q}", but none matched this card (${reasons}).`;
+  return `Your paste had ${best.diag.total} sale${best.diag.total === 1 ? "" : "s"}, but none matched this card (${reasons}).`;
 }
 
-async function verifyPriceWithCardSight(card) {
-  try {
-    if (!card.player_name || card.player_name === "Unknown Player") {
-      throw new Error("This card hasn't been identified yet, so there's nothing to search for. Rescan the photo first.");
-    }
-
-    // 1. Search CardSight's sold listings using the details Gemini read off the card.
-    let noSalesReason;
-    try {
-      const queries = cardSearchQueries(card);
-      let results = await fetchSoldListings(queries.primary);
-      let search = filterSoldListings(card, results, queries.primary[queries.primary.length - 1]);
-      if (search.sales.length === 0 && queries.fallback && !queries.primary.includes(queries.fallback)) {
-        results = await fetchSoldListings([queries.fallback], results);
-        search = filterSoldListings(card, results, queries.fallback);
-      }
-      if (search.sales.length > 0) return summarizeSales(search.sales, "CardSight", queries.label);
-      noSalesReason = describeNoSales([search]);
-    } catch (e) {
-      if (!isQuotaError(e)) throw e;
-      noSalesReason = "CardSight's monthly API calls are used up.";
-    }
-
-    // 2. Last resort: no sold comps, so ask Gemini AI for an estimate (labelled as such).
-    console.info(`${noSalesReason} Falling back to a Gemini valuation estimate...`);
-    const pricePrompt = `Estimate the realistic market value in AUD for this card: ${card.year || ''} ${card.set_name || ''} ${card.player_name || ''} ${card.parallel_or_variant || ''} ${card.grade ? 'Grade: ' + card.grade : 'Raw'}. Return ONLY a JSON object: {"estimated_value_aud": 120.00}`;
-
-    let geminiPriceText;
-    try {
-      geminiPriceText = await callGeminiAi(pricePrompt);
-    } catch (geminiErr) {
-      return { success: false, error: `${noSalesReason} A Gemini estimate wasn't available either (${geminiErr.message || geminiErr}).` };
-    }
-    let parsedPrice = null;
-    try {
-      const cleanJson = String(geminiPriceText).replaceAll("```json", "").replaceAll("```", "").trim();
-      parsedPrice = JSON.parse(cleanJson);
-    } catch (e) {
-      const numericMatch = String(geminiPriceText).match(/\d+(\.\d+)?/);
-      if (numericMatch) parsedPrice = { estimated_value_aud: parseFloat(numericMatch[0]) };
-    }
-
-    if (parsedPrice && parsedPrice.estimated_value_aud) {
-      return {
-        success: true,
-        priceAud: parsedPrice.estimated_value_aud,
-        source: "Gemini estimate · no sold comps",
-        confidence: "AI estimate",
-        note: noSalesReason,
-      };
-    }
-
-    return {
-      success: false,
-      error: `${noSalesReason} Gemini couldn't give an estimate either.`,
-    };
-  } catch (err) {
-    console.warn("CardSight price verification notice:", err.message || err);
-    return { success: false, error: err.message || "Price verification unavailable." };
+// Gemini's rough guess at a scanned card's value. There are no sold listings behind it, so it's
+// always labelled as an AI estimate and never drives a sell or grade call.
+async function estimatePriceWithAi(card) {
+  if (!card.player_name || card.player_name === "Unknown Player") {
+    return { success: false, error: "This card hasn't been identified yet. Rescan the photo first." };
   }
+  const prompt = `Estimate the realistic market value in AUD for this card: ${card.year || ""} ${card.set_name || ""} ${card.player_name || ""} ${card.parallel_or_variant || ""} ${card.grade ? "Grade: " + card.grade : "Raw"}. Return ONLY a JSON object: {"estimated_value_aud": 120.00}`;
+  let text;
+  try {
+    text = String(await callGeminiAi(prompt)).replace(/```json|```/g, "").trim();
+  } catch (e) {
+    return { success: false, error: `Gemini isn't available right now (${e.message || e}).` };
+  }
+  let value = null;
+  try {
+    value = Number(JSON.parse(text).estimated_value_aud);
+  } catch (e) {
+    const m = text.match(/\d+(\.\d+)?/);
+    if (m) value = Number(m[0]);
+  }
+  if (!(value > 0)) return { success: false, error: "Gemini couldn't give an estimate." };
+  return { success: true, priceAud: value, source: "Gemini estimate · no sold listings", confidence: "AI estimate", note: "Check eBay sold listings before you rely on this." };
 }
 
-// ===== Comp updates for My Cards / Pokémon =====
-// Looks up the last 3 sales for each requested grade tier of one card (raw / PSA 9 / PSA 10,
-// or just the card's own grade). One merged set of searches serves every tier.
+// ===== Comps from pasted sold listings =====
+// The last 3 matching sales for each grade tier of one card.
 // `details`: { player_name, year, set_name, card_number, parallel_or_variant }
 // `tiers`:   [{ key: "raw" | "psa9" | "psa10", grade: null | "PSA 9" | "SGC 10" | ... }]
 const COMPS_PER_TIER = 3;
@@ -1031,40 +693,15 @@ function compTierCard(details, grade) {
   };
 }
 
-// `options.fresh` skips the 7-day search cache. The returned array carries `.cache` =
-// { fresh, cached, oldestCachedDays } so the UI can say when saved searches were reused.
-async function findCompsForTiers(details, tiers, options = {}) {
-  const stats = { fresh: 0, cached: 0, oldestCachedDays: 0 };
-  const fetchOpts = { fresh: Boolean(options.fresh), stats };
-  const queries = [...new Set(tiers.flatMap((t) => cardSearchQueries(compTierCard(details, t.grade)).primary))];
-  let results = await fetchSoldListings(queries, [], fetchOpts);
-  let perTier = tiers.map((t) => ({ tier: t, search: filterSoldListings(compTierCard(details, t.grade), results, queries[queries.length - 1]) }));
-  const fallback = cardSearchQueries(compTierCard(details, null)).fallback;
-  if (perTier.some((x) => x.search.sales.length === 0) && fallback && !queries.includes(fallback)) {
-    results = await fetchSoldListings([fallback], results, fetchOpts);
-    perTier = tiers.map((t) => ({ tier: t, search: filterSoldListings(compTierCard(details, t.grade), results, fallback) }));
-  }
-  const out = summarizeTierComps(details, perTier, "CardSight");
-  out.cache = stats;
-  return out;
-}
-
 // Comps from sales you pasted (e.g. an eBay sold search page), run through the same matching
-// rules as CardSight's sales. `sales`: [{ title, price (US$), date }].
+// matching rules below. `sales`: [{ title, price (US$), date }].
 function compsFromPastedSales(details, tiers, sales) {
   const perTier = tiers.map((t) => ({ tier: t, search: filterSoldListings(compTierCard(details, t.grade), sales, "your pasted sales") }));
-  return summarizeTierComps(details, perTier, "Pasted sales").map((r) => ({
-    ...r,
-    note: r.note
-      ? r.note
-          .replace(/^CardSight returned no sold listings at all for "your pasted sales".*$/, "No sales could be read from your paste.")
-          .replace(/^CardSight returned (\d+) sold listings? for "your pasted sales", but/, "Your paste had $1 sales, but")
-      : r.note,
-  }));
+  return summarizeTierComps(details, perTier, "Pasted sales");
 }
 
 // Reads sold listings out of text copied from a sold-results page (eBay sold search with
-// Ctrl+A / Ctrl+C, 130 Point, CardHedger…) using Gemini — no CardSight calls. Returns
+// Ctrl+A / Ctrl+C, 130 Point, CardHedger…) using Gemini. Returns
 // [{ title, price (US$), date, listing_type, url: null }] ready for the comp matching, plus
 // how many rows were skipped for an unknown currency.
 const PASTED_SALES_PROMPT = `The text below was copied from a web page of SOLD trading card listings (an eBay sold search, 130 Point, CardHedger or similar). Extract every individual sold listing.
@@ -1092,7 +729,7 @@ async function readSoldListingsFromText(text) {
     const date = /^\d{4}-\d{2}-\d{2}/.test(String(r.date || "")) ? String(r.date).slice(0, 10) : null;
     if (!(price > 0) || !r.title || !date) continue;
     const currency = String(r.currency || "").toUpperCase();
-    // The comp matching works in US$ like CardSight, so AUD is converted at the live rate.
+    // The comp matching works in US$, so AUD is converted at the live rate.
     const usd = currency === "USD" ? price : currency === "AUD" ? price / rate : null;
     if (usd == null) {
       skipped += 1;
@@ -1111,7 +748,7 @@ function summarizeTierComps(details, perTier, sourceLabel) {
     const catalogIds = [...new Set(used.map((r) => r.matched_card && r.matched_card.card_id).filter(Boolean))];
     // "High confidence" = safe to write into the card automatically: the card number is known
     // (so every accepted sale had to show it), at least 2 sales from different sellers, and
-    // CardSight links them all to the same catalogue card.
+    // no sign they're different catalogue cards.
     const reasons = [];
     if (!numberKnown) reasons.push("no card number to match on");
     if (used.length < 2) reasons.push(used.length === 0 ? "no matching sales" : "only 1 matching sale");
@@ -1133,70 +770,7 @@ function summarizeTierComps(details, perTier, sourceLabel) {
   });
 }
 
-// Weekly median sold price over the last 12 weeks for one card (and grade/parallel), as
-// [{ date, value }] in AUD — the same shape the card's own price history uses.
-async function fetchPriceTrend(cardId, { parallelId, gradeId, graded } = {}) {
-  const query = { interval: "weekly", periods: 12, listing_type: "auction" };
-  query.parallel_id = parallelId || "null";
-  if (!graded) query.grade_id = "null";
-  else if (gradeId) query.grade_id = gradeId;
-  const data = await cardSightGetCached(`/pricing/${cardId}/timeseries`, query);
-
-  let candles = (data.raw && data.raw.candles) || [];
-  if (graded) {
-    const series = (data.graded || []).flatMap((c) => c.grades || []);
-    const match = series.find((g) => g.grade_id === gradeId) || series[0];
-    candles = (match && match.candles) || [];
-  }
-  return candles
-    .map((c) => {
-      const types = c.types || {};
-      const stats = types.auction || types.both || Object.values(types)[0] || {};
-      const usd = stats.median ?? stats.mean;
-      return usd != null && (stats.count == null || stats.count > 0) ? { date: c.period_start, value: convertUsdToAud(usd) } : null;
-    })
-    .filter(Boolean);
-}
-
-// Plain-English question to CardSight's AI, with earlier turns for follow-ups.
-async function askCardSight(question, history = []) {
-  // CardSight's AI is unreliable on "what has X sold for" questions (it often gives up or can't
-  // find the card), so those are answered straight from its sold listings when possible.
-  // A follow-up like "What about PSA 10?" after a price question is a price question too.
-  const followUpOnPrice = /\b(psa|bgs|sgc|cgc|tag|raw|graded|ungraded|gem)\b/i.test(question) && history.some((t) => t.role === "user" && PRICE_QUESTION.test(t.content));
-  const isPriceQuestion = PRICE_QUESTION.test(question) || followUpOnPrice;
-  if (isPriceQuestion) {
-    try {
-      const comps = await answerFromSoldComps(question, history);
-      if (comps && comps.foundSales) return comps.text;
-    } catch (e) {
-      if (isQuotaError(e)) throw e;
-      console.warn("Sold-comps answer failed, asking CardSight's AI:", e.message || e);
-    }
-  }
-  const data = await callCardSightProxy({
-    endpoint: "/ai/query",
-    method: "POST",
-    body: { query: question, conversationHistory: history },
-  });
-  if (!data.answer) throw new Error(data.error || "CardSight didn't return an answer.");
-  if (!CARDSIGHT_AI_GAVE_UP.test(data.answer)) return data.answer;
-  // CardSight's AI often runs out of steps on grade-specific questions. If the question is
-  // about one card, answer it from CardSight's sold listings instead.
-  if (!isPriceQuestion) {
-    try {
-      const fallback = await answerFromSoldComps(question, history);
-      if (fallback) return fallback.text;
-    } catch (e) {
-      console.warn("Sold-comps fallback failed:", e.message || e);
-    }
-  }
-  return data.answer;
-}
-
-// eBay's sold-listings search. Used for each sale CardSight reports, because its link goes to the
-// original listing, and eBay replaces ended listings with a generic product page that doesn't show
-// what the card sold for.
+// eBay's sold-listings search, which shows what cards actually sold for.
 function ebaySoldUrl(text) {
   return `https://www.ebay.com.au/sch/i.html?_nkw=${encodeURIComponent(String(text || "").replace(/\s+/g, " ").trim())}&LH_Sold=1&LH_Complete=1`;
 }
@@ -1212,43 +786,6 @@ function cardHedgerUrl(text) {
     .replace(/\s+/g, " ")
     .trim();
   return `https://ai.cardhedger.com/price-guide?query=${encodeURIComponent(q)}&queryTags=${encodeURIComponent(JSON.stringify([q]))}`;
-}
-
-const CARDSIGHT_AI_GAVE_UP = /more iterations|try a more specific|technical difficult|currently unavailable/i;
-const PRICE_QUESTION = /\b(sold|sell|sells|selling|price|prices|priced|worth|value|comps?|going for|cost)\b/i;
-
-// Answers a question about one card from CardSight's sold listings. Returns null when the
-// question isn't about a specific card, else { text, foundSales }.
-async function answerFromSoldComps(question, history = []) {
-  const earlier = history.filter((t) => t.role === "user").slice(-2).map((t) => t.content);
-  const context = earlier.length ? `Earlier questions in this conversation (for follow-ups like "what about PSA 10?"): ${earlier.map((q) => `"${q}"`).join(", ")}\n` : "";
-  const prompt = `${context}Extract the trading card this question is about. Question: "${question}"
-Return ONLY JSON: {"is_specific_card": true|false, "player_name": "", "year": "", "set_name": "", "parallel_or_variant": "Base", "card_number": "", "grade": "" , "sport": ""}
-- set_name without the year or brand words like "Panini" (e.g. "Prizm", "Obsidian Flames").
-- grade like "PSA 10" or "SGC 9.5", empty if not mentioned. sport "Pokémon" for Pokémon cards.
-- is_specific_card is false for general market questions.`;
-  const text = String(await callGeminiAi(prompt)).replace(/```json|```/g, "").trim();
-  const card = JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1));
-  if (!card.is_specific_card || !card.player_name) return null;
-
-  const tiers = card.grade
-    ? [{ key: "own", grade: card.grade }]
-    : [{ key: "raw", grade: null }, { key: "psa9", grade: "PSA 9" }, { key: "psa10", grade: "PSA 10" }];
-  const results = await findCompsForTiers(card, tiers);
-  const name = [card.year, card.set_name, card.player_name, /^base$/i.test(card.parallel_or_variant || "") ? "" : card.parallel_or_variant, card.card_number ? `#${String(card.card_number).replace(/^#/, "")}` : ""]
-    .filter(Boolean)
-    .join(" ");
-  const lines = [`Most recent sold comps from CardSight's sales data for ${name}:`, ""];
-  for (const r of results) {
-    lines.push(`${r.grade || "Raw"}: ${r.priceAud != null ? `avg A$${r.priceAud.toFixed(2)} from the last ${r.sales.length} sale${r.sales.length === 1 ? "" : "s"}` : "no matching sales found"}${r.priceAud != null && !r.highConfidence ? ` (low confidence — ${r.reasons.join(", ")})` : ""}`);
-    for (const s of r.sales) {
-      const links = [s.url ? `[listing](${s.url})` : "", `[eBay sold](${ebaySoldUrl(s.title)})`].filter(Boolean).join(" · ");
-      lines.push(`  • ${new Date(s.date).toLocaleDateString()} · A$${convertUsdToAud(s.priceUsd).toFixed(2)} · ${s.title} · ${links}`);
-    }
-    const search = `${name} ${r.grade || "-psa -bgs -sgc -cgc"}`.replace(/#/g, "");
-    lines.push(`  [Search all ${r.grade || "raw"} sold on eBay](${ebaySoldUrl(search)})`, "");
-  }
-  return { text: lines.join("\n"), foundSales: results.some((r) => r.sales.length > 0) };
 }
 
 // Universal AI Call Proxy with exponential backoff retries & safe string parsing

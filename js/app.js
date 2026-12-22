@@ -1,5 +1,14 @@
 // App shell: state, persistence wiring, header and tab routing.
 
+// CardSight is no longer used: drops the price trends and target checks it left on saved items.
+function withoutCardSight(items, field) {
+  return items.map((item) => {
+    if (!item || !(field in item)) return item;
+    const { [field]: _old, ...rest } = item;
+    return rest;
+  });
+}
+
 function App() {
   const [dataLoaded, setDataLoaded] = useState(false);
   const [cards, setCards] = useState([]);
@@ -99,11 +108,11 @@ function App() {
         storageGet(SAVED_SCANS_STORAGE_KEY),
       ]);
       if (cancelled) return;
-      setCards(loadedCards ?? DEFAULT_CARDS());
-      setPokemonCards(loadedPokemon ?? DEFAULT_POKEMON());
+      setCards(withoutCardSight(loadedCards ?? DEFAULT_CARDS(), "priceTrend"));
+      setPokemonCards(withoutCardSight(loadedPokemon ?? DEFAULT_POKEMON(), "priceTrend"));
       setBuyList(loadedBuyList ?? []);
       setBoxBreaks(loadedBoxBreaks ?? []);
-      setTargets(loadedTargets ?? DEFAULT_TARGETS());
+      setTargets(withoutCardSight(loadedTargets ?? DEFAULT_TARGETS(), "priceCheck"));
       setContentPlan(loadedContentPlan ?? []);
       setContentGoal(loadedContentGoal ?? DEFAULT_CONTENT_GOAL);
       setManualExpenses(loadedManualExpenses ?? []);
@@ -354,9 +363,13 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       gradeAnalysis: target.gradeAnalysis || null,
       compSearch: target.compSearch || undefined,
       compsUpdatedAt: target.compsUpdatedAt || undefined,
+      compsGrade: grade || undefined,
       actualSellPrice: null,
       datePurchased: target.purchaseDate || new Date().toISOString().slice(0, 10),
     };
+    // Buy Evaluator prices are ones you entered or applied yourself.
+    const priced = ["raw", "psa9", "psa10"].filter((k) => newCard[PRICE_SLOT_FIELDS[k]] != null);
+    if (priced.length) newCard.priceInfo = stampPriceInfo(null, priced, "you", target.compsUpdatedAt || new Date().toISOString().slice(0, 10));
     if (isPkmn) {
       setPokemonCards((prev) => [newCard, ...prev]);
     } else {
@@ -455,11 +468,11 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
   function confirmImport() {
     const data = pendingImport;
     if (!data) return;
-    if (Array.isArray(data.cards)) setCards(data.cards);
-    if (Array.isArray(data.pokemonCards)) setPokemonCards(data.pokemonCards);
+    if (Array.isArray(data.cards)) setCards(withoutCardSight(data.cards, "priceTrend"));
+    if (Array.isArray(data.pokemonCards)) setPokemonCards(withoutCardSight(data.pokemonCards, "priceTrend"));
     if (Array.isArray(data.buyList)) setBuyList(data.buyList);
     if (Array.isArray(data.boxBreaks)) setBoxBreaks(data.boxBreaks);
-    if (Array.isArray(data.targets)) setTargets(data.targets);
+    if (Array.isArray(data.targets)) setTargets(withoutCardSight(data.targets, "priceCheck"));
     if (Array.isArray(data.contentPlan)) setContentPlan(data.contentPlan);
     if (data.contentGoal && typeof data.contentGoal === "object") setContentGoal(data.contentGoal);
     if (Array.isArray(data.manualExpenses)) setManualExpenses(data.manualExpenses);
@@ -496,7 +509,6 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       <div className="appPage" style={{ flex: 1, minWidth: 0, maxWidth: 1180, margin: "0 auto", padding: "2.5rem 1.5rem 4rem" }}>
         <Header tab={tab} setTab={setTab} onAdd={() => setShowAdd(true)} onExport={exportAllData} onImport={importAllData} backupStatus={backupStatus} />
         <PageTitle tab={tab} onMenu={() => setMenuOpen(true)} />
-        <CardSightQuotaBanner />
 
         {pendingImport && (
           <div className="modalOverlay" onClick={cancelImport}>
@@ -572,7 +584,8 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       enriched={isPokemon ? enrichedPokemonCards : enriched}
     />
 
-    <BulkCompRefresh key={isPokemon ? "pokemon" : "cards"} cards={activeCards} setCards={setActiveCards} isPokemon={isPokemon} />
+    <HciImport cards={cards} pokemonCards={pokemonCards} setCards={setCards} setPokemonCards={setPokemonCards} />
+    <PriceHealthNotice cards={isPokemon ? enrichedPokemonCards : enriched} onSelect={setSelected} />
     <MonthlyPriceCheck key={isPokemon ? "pokemon-check" : "cards-check"} cards={activeCards} setCards={setActiveCards} />
 
     {/* 3. Card Table receives the specific category list with full EV & Grade Call logic */}
