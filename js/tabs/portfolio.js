@@ -33,6 +33,22 @@ const FILTERS = [
   { key: "Graded", label: "Graded" },
 ];
 
+// Marks you can filter by. Each works together with the filters above it.
+const MARK_FILTERS = [
+  { key: "old", label: "Old prices, not used", test: hasOldPrice },
+  { key: "gem", label: "Gem rate entered", test: (c) => c.status === "Raw" && hasGemRate(c) },
+  { key: "nogem", label: "No gem rate", test: (c) => c.status === "Raw" && !hasGemRate(c) },
+];
+// Any price shown on the card that the app isn't using: raw, PSA 9 and PSA 10 for a raw card, just
+// its own grade for a slab.
+function hasOldPrice(c) {
+  const slots = c.grade ? [ownPriceSlot(c)] : ["raw", "psa9", "psa10"];
+  return slots.some((s) => s && Number(c[PRICE_SLOT_FIELDS[s]]) > 0 && !priceTrusted(c, s));
+}
+function hasGemRate(c) {
+  return c.setGemRate != null && c.setGemRate !== "" && !Number.isNaN(Number(c.setGemRate));
+}
+
 // ===== Search =====
 // Every word has to match somewhere on the card — player, set, year, number, parallel, grade,
 // sport, status or where it is — so "purdy prizm 10" finds the Purdy Prizm PSA 10. Accents are
@@ -90,7 +106,7 @@ const DECISION_FILTERS = ["Sell Raw First", "Grade First", "Sell PSA 9", "Sell P
 // "Sell PSA 9/10" cover every grader's slabs (an SGC 10 sells under "Sell PSA 10"), so name them plainly.
 const DECISION_FILTER_LABELS = { "Sell PSA 9": "Sell slab (9 or lower)", "Sell PSA 10": "Sell slab (10)", "Check Comps": "Update Comps" };
 
-function FilterRow({ statusFilter, setStatusFilter, decisionFilter, setDecisionFilter, sportFilter, setSportFilter, locationFilter, setLocationFilter, setSortKey, enriched }) {
+function FilterRow({ statusFilter, setStatusFilter, decisionFilter, setDecisionFilter, sportFilter, setSportFilter, locationFilter, setLocationFilter, markFilter, setMarkFilter, setSortKey, enriched }) {
   const sports = useMemo(() => {
     const set = new Set(enriched.map((c) => c.sport).filter(Boolean));
     return ["all", ...Array.from(set).sort()];
@@ -98,8 +114,12 @@ function FilterRow({ statusFilter, setStatusFilter, decisionFilter, setDecisionF
 
   function handleStatusClick(key) {
     setStatusFilter(key);
-    if (key === "all") setSortKey(null);
+    if (key === "all") {
+      setSortKey(null);
+      setMarkFilter(null);
+    }
   }
+  const held = enriched.filter((c) => c.status === "Raw" || c.status === "Graded");
 
   return (
     <div style={{ marginTop: 20, display: "flex", flexDirection: "column", gap: 12 }}>
@@ -109,6 +129,14 @@ function FilterRow({ statusFilter, setStatusFilter, decisionFilter, setDecisionF
             {f.label}
           </button>
         ))}
+        {MARK_FILTERS.map((f) => {
+          const n = held.filter(f.test).length;
+          return n || markFilter === f.key ? (
+            <button key={f.key} aria-pressed={markFilter === f.key} className={`filterBtn ${markFilter === f.key ? "active" : ""}`} onClick={() => setMarkFilter(markFilter === f.key ? null : f.key)}>
+              {f.label} ({n})
+            </button>
+          ) : null;
+        })}
       </div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <div>
@@ -532,8 +560,7 @@ function PriceHealthNotice({ cards, onSelect }) {
   const held = cards.filter((c) => c.status === "Raw" || c.status === "Graded");
   const unpriced = held.filter((c) => { const s = ownPriceSlot(c); return !s || !priceTrusted(c, s); });
   const fees = cards.filter((c) => c.gradingCostEstimated);
-  const gems = cards.filter((c) => needsGemRate(c, c));
-  if (!unpriced.length && !fees.length && !gems.length) return null;
+  if (!unpriced.length && !fees.length) return null;
   const names = (list) => list.slice(0, 12).map((c) => (
     <button key={c.id} type="button" className="btnSecondary" style={{ fontSize: 12, padding: "4px 9px" }} onClick={() => onSelect(c.id)}>
       {c.player}{c.grade ? ` ${c.grade}` : ""}
@@ -552,12 +579,6 @@ function PriceHealthNotice({ cards, onSelect }) {
         <div style={{ marginTop: unpriced.length ? 10 : 0 }}>
           <b style={{ color: "#D9822B" }}>{fees.length} graded card{fees.length === 1 ? "" : "s"} with an unconfirmed grading cost.</b> Open {fees.length === 1 ? "it" : "each one"} and enter what you paid.
           <div style={block}>{names(fees)}</div>
-        </div>
-      )}
-      {gems.length > 0 && (
-        <div style={{ marginTop: unpriced.length || fees.length ? 10 : 0 }}>
-          <b style={{ color: "#C9A227" }}>{gems.length} card{gems.length === 1 ? "" : "s"} to consider grading {gems.length === 1 ? "needs" : "need"} a gem rate.</b> {gems.length === 1 ? "It makes" : "They make"} money as a PSA 10, so the real odds matter.
-          <div style={block}>{names(gems)}{gems.length > 12 && <span style={{ color: "#8B90A0" }}>and {gems.length - 12} more</span>}</div>
         </div>
       )}
     </div>
@@ -2116,6 +2137,7 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
       psa10History: card.psa10History,
       compsUpdatedAt: card.compsUpdatedAt,
       priceInfo: card.priceInfo,
+      ...(String(form.setGemRate ?? "") !== String(card.setGemRate ?? "") ? { setGemRateAt: new Date().toISOString().slice(0, 10), noGemRate: null } : {}),
       outOf: form.numbered && form.outOf !== "" && form.outOf != null ? Number(form.outOf) : null,
       quantity: Number(form.quantity) || 1,
       actualSellPrice: form.actualSellPrice === "" || form.actualSellPrice == null ? null : Number(form.actualSellPrice),
