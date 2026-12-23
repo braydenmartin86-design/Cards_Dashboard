@@ -491,6 +491,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
   return (
     <>
       <SectionTitle>Is it worth grading?</SectionTitle>
+      <GemRateBox key={card.id} card={card} computed={computed} onUpdate={onUpdate} />
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
         <MiniStat label={est ? "Profit as a PSA 9 (guess)" : "Profit as a PSA 9"} value={computed.psa9GGR != null ? fmtMoney(computed.psa9GGR) : "—"} color={computed.psa9GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
         <MiniStat label="Profit as a PSA 10" value={computed.psa10GGR != null ? fmtMoney(computed.psa10GGR) : "—"} color={computed.psa10GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
@@ -531,7 +532,8 @@ function PriceHealthNotice({ cards, onSelect }) {
   const held = cards.filter((c) => c.status === "Raw" || c.status === "Graded");
   const unpriced = held.filter((c) => { const s = ownPriceSlot(c); return !s || !priceTrusted(c, s); });
   const fees = cards.filter((c) => c.gradingCostEstimated);
-  if (!unpriced.length && !fees.length) return null;
+  const gems = cards.filter((c) => needsGemRate(c, c));
+  if (!unpriced.length && !fees.length && !gems.length) return null;
   const names = (list) => list.slice(0, 12).map((c) => (
     <button key={c.id} type="button" className="btnSecondary" style={{ fontSize: 12, padding: "4px 9px" }} onClick={() => onSelect(c.id)}>
       {c.player}{c.grade ? ` ${c.grade}` : ""}
@@ -550,6 +552,12 @@ function PriceHealthNotice({ cards, onSelect }) {
         <div style={{ marginTop: unpriced.length ? 10 : 0 }}>
           <b style={{ color: "#D9822B" }}>{fees.length} graded card{fees.length === 1 ? "" : "s"} with an unconfirmed grading cost.</b> Open {fees.length === 1 ? "it" : "each one"} and enter what you paid.
           <div style={block}>{names(fees)}</div>
+        </div>
+      )}
+      {gems.length > 0 && (
+        <div style={{ marginTop: unpriced.length || fees.length ? 10 : 0 }}>
+          <b style={{ color: "#C9A227" }}>{gems.length} card{gems.length === 1 ? "" : "s"} to consider grading {gems.length === 1 ? "needs" : "need"} a gem rate.</b> {gems.length === 1 ? "It makes" : "They make"} money as a PSA 10, so the real odds matter.
+          <div style={block}>{names(gems)}{gems.length > 12 && <span style={{ color: "#8B90A0" }}>and {gems.length - 12} more</span>}</div>
         </div>
       )}
     </div>
@@ -602,6 +610,7 @@ function CardRow({ card, onClick, gridCols }) {
             </span>
           )}
           <PriceSourceTag card={card} />
+          {needsGemRate(card, computed) && <span title="Makes money as a PSA 10, but has no gem rate saved" style={{ background: "#C9A22722", color: "#C9A227", fontSize: 10.5, fontWeight: 600, padding: "1px 6px", borderRadius: 4, whiteSpace: "nowrap", display: "inline-block", marginLeft: 8, verticalAlign: "middle" }}>Needs gem rate</span>}
         </div>
       </div>
       <div style={{ color: "#A7ADBB" }}>{card.status}{card.grade ? ` · ${card.grade}` : ""}</div>
