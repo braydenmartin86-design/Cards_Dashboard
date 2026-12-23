@@ -155,6 +155,19 @@ function bestGradingChoices(card, computed) {
 // Services where you send the card yourself, so the fee is a cost on the card.
 const SELF_GRADED_SERVICES = ["PSA via Australia", "BGS via Australia", "CGC via Australia", "TCG Grading (AU)", "SGC via Australia", "CGA via Australia", "PSA via ShipMyCards"];
 
+// Grading has to leave you ahead of selling raw by at least this share of the grading cost, on
+// average across a 10, a 9 and lower. What you paid for the card is spent either way, so it isn't
+// part of the choice.
+const GRADE_MIN_GAIN = 0.2;
+
+// "YES", "HIGH RISK" (good on average, but a PSA 9 leaves you worse off than selling raw, or the
+// set rarely gets 10s) or "NO".
+function gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee, passesGemFloor }) {
+  if (gradedEV == null || psa10GGR == null || rawGGR == null) return "NO";
+  if (gradedEV - rawGGR < GRADE_MIN_GAIN * (fee || 0) || psa10GGR - rawGGR < 20) return "NO";
+  return passesGemFloor && (psa9GGR ?? -Infinity) >= rawGGR ? "YES" : "HIGH RISK";
+}
+
 function gradingCost(service, declaredValue = 0) {
   if (!service || service === "None" || service === "Bought Graded") return 0;
 
@@ -704,15 +717,8 @@ function computeCard(c) {
   const gemRateVal = c.setGemRate !== "" && c.setGemRate != null ? Number(c.setGemRate) : null;
   const passesGemFloor = gemRateVal == null || gemRateVal >= 25.0;
 
-  // 3. Strict Grade Worth It Bar
-  let gradeWorthIt = "NO";
-  if ((psa10GGR ?? 0) >= 20 && (psa9GGR ?? 0) >= 0 && (gradedEV ?? -Infinity) >= (rawGGR ?? -Infinity) && passesGemFloor) {
-    gradeWorthIt = "YES";
-  } else if ((psa10GGR ?? 0) >= 20 && (psa9GGR ?? 0) >= -10 && (psa9GGR ?? 0) < 0 && (gradedEV ?? -Infinity) >= (rawGGR ?? -Infinity)) {
-    gradeWorthIt = "HIGH RISK";
-  } else if ((psa10GGR ?? 0) >= 20 && !passesGemFloor && (gradedEV ?? -Infinity) >= (rawGGR ?? -Infinity)) {
-    gradeWorthIt = "HIGH RISK"; // Demotes low gem rate cards (<25%) to HIGH RISK
-  }
+  // 3. Is it worth grading? (see gradeVerdict)
+  const gradeWorthIt = gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee: futureGCost, passesGemFloor });
 
 let sellDecision = "";
   if (!c.player) {
@@ -735,7 +741,7 @@ let sellDecision = "";
     const rawRoi = totalCost > 0 ? (rawGGR ?? 0) / totalCost : 0;
     const sellRawFirst = (rawGGR ?? 0) >= minDollarProfit && rawRoi >= minRoiThreshold;
 
-    const gradeFirst = gradeWorthIt !== "NO" && (psa10GGR ?? 0) >= 20;
+    const gradeFirst = gradeWorthIt !== "NO";
 
     if (sellRawFirst && (rawGGR ?? 0) >= (psa10GGR ?? 0)) {
       sellDecision = "Sell Raw First";
@@ -893,15 +899,8 @@ function computePokemonCard(c) {
   const gemRateVal = c.setGemRate !== "" && c.setGemRate != null ? Number(c.setGemRate) : null;
   const passesGemFloor = gemRateVal == null || gemRateVal >= 25.0;
 
-  // 3. Strict Grade Worth It Bar
-  let gradeWorthIt = "NO";
-  if ((psa10GGR ?? 0) >= 20 && (psa9GGR ?? 0) >= 0 && (gradedEV ?? -Infinity) >= (rawGGR ?? -Infinity) && passesGemFloor) {
-    gradeWorthIt = "YES";
-  } else if ((psa10GGR ?? 0) >= 20 && (psa9GGR ?? 0) >= -10 && (psa9GGR ?? 0) < 0 && (gradedEV ?? -Infinity) >= (rawGGR ?? -Infinity)) {
-    gradeWorthIt = "HIGH RISK";
-  } else if ((psa10GGR ?? 0) >= 20 && !passesGemFloor && (gradedEV ?? -Infinity) >= (rawGGR ?? -Infinity)) {
-    gradeWorthIt = "HIGH RISK"; // Demotes low gem rate cards (<25%) to HIGH RISK
-  }
+  // 3. Is it worth grading? (see gradeVerdict)
+  const gradeWorthIt = gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee: futureGCost, passesGemFloor });
 
 // 1. Define gradeCall
   const gradeCall = status !== "Raw" ? "" : gradingPricesOk ? gradeWorthIt : "NO DATA";
@@ -928,7 +927,7 @@ function computePokemonCard(c) {
     const rawRoi = totalCost > 0 ? (rawGGR ?? 0) / totalCost : 0;
     const sellRawFirst = (rawGGR ?? 0) >= minDollarProfit && rawRoi >= minRoiThreshold;
 
-    const gradeFirst = gradeWorthIt !== "NO" && (psa10GGR ?? 0) >= 20;
+    const gradeFirst = gradeWorthIt !== "NO";
 
     if (sellRawFirst && (rawGGR ?? 0) >= (psa10GGR ?? 0)) {
       sellDecision = "Sell Raw First";

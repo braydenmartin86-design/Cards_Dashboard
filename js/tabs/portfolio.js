@@ -467,12 +467,12 @@ function GradingOutlook({ card, computed, onUpdate }) {
       <>
         <SectionTitle>Is it worth grading?</SectionTitle>
         <div style={{ border: "1px solid #2C303B", borderRadius: 8, padding: "10px 12px", background: "#14161C", marginBottom: 16, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.5 }}>
-          {psaTooLow(card) ? (
+          {psaTooLow(card, card.sport === "Pokémon" ? computePokemonCard : computeCard) ? (
             <><b>Not worth grading.</b> A PSA 10 sold for less than the {fmtMoney(card.psaBelow.amount)} it needs when you checked on {shortPriceDate(card.psaBelow.date)}.</>
           ) : (
             <>
               <b>{psaNoSales(card) ? `No PSA 10 sales found when you checked on ${shortPriceDate(card.psaNoSalesAt)}.` : "Not enough data yet."}</b> It needs a {missing} price.
-              {min10 != null && <> Grading is worth it if a PSA 10 sells for about <b>{fmtMoney(min10)}</b> or more.</>} Add prices with PSA price check on My Cards, or with Update Comps.
+              {min10 && <> <b>{psaNeededText(min10, (v) => fmtMoney(v).replace(/\.00$/, ""))}.</b></>} Add prices with PSA price check on My Cards, or with Update Comps.
             </>
           )}
           {old.length > 0 && (
@@ -2009,7 +2009,7 @@ function GradingChoicesPanel({ card, computed, onUpdate }) {
   if (!res) return null;
   const { options, sellRaw } = res;
   const best = options[0];
-  const worth = best && best.gain >= GRADING_WORTH_MIN;
+  const worth = best && best.gain >= GRADE_MIN_GAIN * best.total;
   const label = (o) => `${o.company} · ${o.grader} ${o.tier}`;
   const shown = showAll ? options : options.slice(0, 4);
   const box = { border: `1px solid ${worth ? "#8B6FD655" : "#2C303B"}`, borderRadius: 8, padding: "10px 12px", background: worth ? "#8B6FD60d" : "#14161C", marginBottom: 16 };
@@ -2035,7 +2035,7 @@ function GradingChoicesPanel({ card, computed, onUpdate }) {
           </div>
           {best.if9 < 0 && (
             <div style={{ fontSize: 11.5, color: "#C9A227", marginTop: 4 }}>
-              ⚠️ It only pays off if it gets a 10 — a 9 loses {fmtMoney(-best.if9)}. That's why My Cards may still say {computed.sellDecision || "Hold"}; grade it only if you're confident in the corners, centering and surface (a Grade Check photo helps).
+              ⚠️ It only pays off if it gets a 10 — a 9 loses {fmtMoney(-best.if9)}. Grade it only if you're confident in the corners, centering and surface (a Grade Check photo helps).
             </div>
           )}
         </div>
