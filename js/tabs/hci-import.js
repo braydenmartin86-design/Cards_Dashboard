@@ -91,13 +91,13 @@ function splitPsaChecks(rows, items, rate) {
 
 // Opens Hobby Card Index with the card's name copied, ready to paste into its search. The Card ID in
 // the export isn't a page address (it opens a different card), so there's no direct link.
-function HciSearchLink({ card, className, style, children }) {
+function HciSearchLink({ card, className, style, children, href = "https://hobbycardindex.com/", site = "Hobby Card Index" }) {
   const [copied, setCopied] = useState(false);
   const h = card.hciCard || {};
   const number = h.number || String(card.cardNum || "").replace(/^#/, "");
   const text = [card.player, h.set || card.card, h.parallel && !/^base$/i.test(h.parallel) ? h.parallel : "", number].filter(Boolean).join(" ").replace(/\s+/g, " ");
   return (
-    <a href="https://hobbycardindex.com/" target="_blank" rel="noopener noreferrer" title={`Copies "${text}" and opens Hobby Card Index`} className={className} style={style} onClick={() => { copyToClipboard(text).then((ok) => setCopied(ok !== false)); }}>
+    <a href={href} target="_blank" rel="noopener noreferrer" title={`Copies "${text}" and opens ${site}`} className={className} style={style} onClick={() => { copyToClipboard(text).then((ok) => setCopied(ok !== false)); }}>
       {copied ? "Name copied, paste it there" : children}
     </a>
   );

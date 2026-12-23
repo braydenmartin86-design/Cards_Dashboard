@@ -10,6 +10,38 @@ function psaNoSales(c) {
   return (Date.now() - new Date(c.psaNoSalesAt).getTime()) / 86400000 < PSA_CHECK_DAYS;
 }
 
+const GEMRATE_URL = "https://www.gemrate.com/universal-search";
+const usesDefaultOdds = (card) => ["Default", "Your rate"].includes(gradingExpectationFor(card).source);
+// A raw card that would make money as a PSA 10 but has no gem rate, so the grade call is using the
+// default odds. Cards that lose money even as a 10 aren't worth looking up.
+function needsGemRate(card, computed) {
+  if (card.status !== "Raw" || card.grade || card.noGemRate || !usesDefaultOdds(card)) return false;
+  if (!priceTrusted(card, "raw") || !priceTrusted(card, "psa10")) return false;
+  if ((computed.psa10GGR ?? -1) >= 0) return true;
+  const choices = bestGradingChoices(card, computed);
+  return Boolean(choices && choices.options.some((o) => o.if10 >= 0));
+}
+
+// Enter the gem rate straight from the card, when it matters.
+function GemRateBox({ card, computed, onUpdate }) {
+  const [value, setValue] = useState("");
+  if (!needsGemRate(card, computed)) return null;
+  const rate = Number(value);
+  const ok = value !== "" && rate >= 0 && rate <= 100;
+  const save = () => ok && onUpdate({ ...card, setGemRate: value });
+  return (
+    <div style={{ fontSize: 12.5, color: "#C6CAD4", border: "1px solid #C9A22755", background: "#C9A2270f", borderRadius: 6, padding: "8px 10px", marginBottom: 10, lineHeight: 1.5 }}>
+      <b style={{ color: "#C9A227" }}>Needs a gem rate.</b> This makes money as a PSA 10, but the call below assumes a {Math.round(gradingExpectationFor(card).p10 * 100)}% chance of one.
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center", marginTop: 6 }}>
+        <HciSearchLink card={card} href={GEMRATE_URL} site="GemRate" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px", textDecoration: "none" }}>Find on GemRate</HciSearchLink>
+        <input type="number" min="0" max="100" step="0.1" aria-label="Gem rate percent" placeholder="e.g. 22.5" value={value} onChange={(e) => setValue(e.target.value)} onKeyDown={(e) => e.key === "Enter" && save()} style={{ width: 90, padding: "5px 8px", fontSize: 12.5 }} />
+        <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "5px 12px" }} disabled={!ok} onClick={save}>Save %</button>
+        <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => onUpdate({ ...card, noGemRate: true })}>Can't find one</button>
+      </div>
+    </div>
+  );
+}
+
 // Checked recently and its PSA 10 sold for less than grading needs. If it needs less now (you moved
 // it to the vault, or the rule changed), it's worth asking again.
 function psaTooLow(c, compute) {
@@ -17,7 +49,7 @@ function psaTooLow(c, compute) {
   if (!b || b.location !== c.location || priceTrusted(c, "psa10")) return false;
   if ((Date.now() - new Date(b.date).getTime()) / 86400000 >= PSA_CHECK_DAYS) return false;
   const now = psa10Needed(c, compute);
-  return !now || now.lowest >= b.amount * 0.95;
+  return !now || (b.even ? now.skip : now.lowest) >= b.amount * 0.95;
 }
 
 function psaCheckNeeded(c, compute) {
@@ -33,6 +65,8 @@ function psaCheckNeeded(c, compute) {
 //   from: worth the risk of a lower grade, so the call stops being NO
 //   other: { even, from, grader } when another company makes it pay at a lower price
 //   lowest: the smaller of from and other.from
+//   skip: below this there's no point looking further. That's `lowest` with a gem rate, but only the
+//         break-even price without one, because the default odds could be well off.
 function psa10Needed(card, compute) {
   const raw = Number(card.rawAvg) || 0;
   if (!(raw > 0) || !priceTrusted(card, "raw")) return null;
@@ -69,14 +103,18 @@ function psa10Needed(card, compute) {
   }, start, otherFrom);
   const other = found ? { even: otherEven, from: otherFrom, grader: found.grader } : null;
   if (from == null && !other) return null;
+  const lowest = other ? other.from : from;
+  const evens = [even === start ? null : even, other && other.even].filter((v) => v != null);
+  const guess = usesDefaultOdds(card) && !card.noGemRate;
+  const skip = guess && evens.length ? Math.min(...evens) : lowest;
   // At the raw price itself it already breaks even, so there's nothing useful to show.
-  return { even: even === start ? null : even, from, other, own, p10: gradingExpectationFor(card).p10, lowest: other ? other.from : from };
+  return { even: even === start ? null : even, from, other, own, p10: gradingExpectationFor(card).p10, guess, lowest, skip, skipIsEven: skip !== lowest };
 }
 // One line per grading company, in the currency `money` formats:
 // "PSA: breaks even at A$179 if it gets a 10. Worth the risk from A$375 (35% chance of a 10)."
 function psaNeededLines(need, money) {
   if (!need) return [];
-  const line = (name, even, from) => `${name}: ${even != null ? `breaks even at ${money(even)} if it gets a 10. ` : ""}${from != null ? `Worth the risk from ${money(from)} (${Math.round(need.p10 * 100)}% chance of a 10).` : "Not worth the risk, because a 9 sells for too little."}`;
+  const line = (name, even, from) => `${name}: ${even != null ? `breaks even at ${money(even)} if it gets a 10. ` : ""}${from != null ? `Worth the risk from ${money(from)} (${Math.round(need.p10 * 100)}% chance of a 10${need.guess ? ", a guess" : ""}).` : "Not worth the risk, because a 9 sells for too little."}`;
   return [line(need.own, need.even, need.from), need.other && line(need.other.grader, need.other.even, need.other.from)].filter(Boolean);
 }
 
@@ -123,7 +161,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
   }
   function tooLow(c, min) {
     const today = new Date().toISOString().slice(0, 10);
-    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...x, psaBelow: { date: today, amount: min.lowest, location: x.location }, psaNoSalesAt: null } : x)));
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...x, psaBelow: { date: today, amount: min.skip, even: min.skipIsEven, location: x.location }, psaNoSalesAt: null } : x)));
     setSaved((s) => [c.id, ...s.filter((id) => id !== c.id)]);
   }
   function checkAgain(c) {
@@ -148,7 +186,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
       {open && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 12.5, color: "#8B90A0", lineHeight: 1.6, marginBottom: 8 }}>
-            Each card shows two PSA 10 prices. <b>Breaks even</b> covers the card, grading and selling fees, but only if it gets a 10. <b>Worth the risk</b> also covers the times it gets a 9 or lower. Look at the PSA 10 price on the card's page. If it's under every "worth the risk" price, press <b>Below that</b>. If it's higher, type the price in and save it. There's no need to do them all: start at the top, and skip any you know won't get there.
+            Each card shows two PSA 10 prices. <b>Breaks even</b> covers the card, grading and selling fees, but only if it gets a 10. <b>Worth the risk</b> also covers the times it gets a 9 or lower. Look at the PSA 10 price on the card's page. If it's too low, press the <b>Under</b> button. Otherwise type the price in and save it. If it needs a gem rate, the card gets marked in your list. There's no need to do them all: start at the top, and skip any you know won't get there.
             <div style={{ marginTop: 6 }}>The quickest way is to open the card from your own collection on Hobby Card Index. The link beside each card copies its name so you can search for it instead.</div>
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 6 }}>
@@ -206,7 +244,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
                 <input type="number" min="0" step="0.01" aria-label={`PSA 9 price for ${c.player}`} placeholder={`PSA 9 ${sign}`} value={v.psa9 || ""} onChange={(e) => set(c.id, "psa9", e.target.value)} onKeyDown={onKey} style={input} />
                 <input type="number" min="0" step="0.01" aria-label={`PSA 10 price for ${c.player}`} placeholder={`PSA 10 ${sign}`} value={v.psa10 || ""} onChange={(e) => set(c.id, "psa10", e.target.value)} onKeyDown={onKey} style={input} />
                 <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "6px 12px" }} disabled={!(Number(v.psa10) > 0 || Number(v.psa9) > 0)} onClick={() => save(c)}>Save</button>
-                {min != null && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`PSA 10 is below that for ${c.player}`} onClick={() => tooLow(c, min)}>Below that</button>}
+                {min != null && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`PSA 10 sells for less than that for ${c.player}`} onClick={() => tooLow(c, min)}>Under {inCurrency(min.skip)}</button>}
                 <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`No PSA sales for ${c.player}`} onClick={() => noSales(c, aud(v.psa9))}>No sales</button>
               </div>
             );
