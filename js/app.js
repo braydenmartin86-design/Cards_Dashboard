@@ -9,6 +9,18 @@ function withoutCardSight(items, field) {
   });
 }
 
+// Gem rates saved before the app kept their dates start counting from today.
+function withGemRateDates(items) {
+  const today = new Date().toISOString().slice(0, 10);
+  return items.map((c) => {
+    if (!c) return c;
+    const next = { ...c };
+    if (hasGemRate(c) && !c.setGemRateAt) next.setGemRateAt = today;
+    if (c.noGemRate === true) next.noGemRate = today;
+    return next;
+  });
+}
+
 function App() {
   const [dataLoaded, setDataLoaded] = useState(false);
   const [cards, setCards] = useState([]);
@@ -26,6 +38,7 @@ function App() {
   const [showAdd, setShowAdd] = useState(false);
   const [selected, setSelected] = useState(null);
   const [statusFilter, setStatusFilter] = useState("all");
+  const [markFilter, setMarkFilter] = useState(null); // a MARK_FILTERS key
   const [decisionFilter, setDecisionFilter] = useState("all");
   const [sportFilter, setSportFilter] = useState("all");
   const [locationFilter, setLocationFilter] = useState("all");
@@ -108,8 +121,8 @@ function App() {
         storageGet(SAVED_SCANS_STORAGE_KEY),
       ]);
       if (cancelled) return;
-      setCards(withoutCardSight(loadedCards ?? DEFAULT_CARDS(), "priceTrend"));
-      setPokemonCards(withoutCardSight(loadedPokemon ?? DEFAULT_POKEMON(), "priceTrend"));
+      setCards(withGemRateDates(withoutCardSight(loadedCards ?? DEFAULT_CARDS(), "priceTrend")));
+      setPokemonCards(withGemRateDates(withoutCardSight(loadedPokemon ?? DEFAULT_POKEMON(), "priceTrend")));
       setBuyList(loadedBuyList ?? []);
       setBoxBreaks(loadedBoxBreaks ?? []);
       setTargets(withoutCardSight(loadedTargets ?? DEFAULT_TARGETS(), "priceCheck"));
@@ -242,8 +255,10 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
   }, [pokemonCards]);
 
   // Filtered views
-  const filtered = useMemo(() => {
-    let list = enriched.filter((c) => c.status === "Raw" || c.status === "Graded");
+  const applyFilters = (pool, isPkmn) => {
+    let list = pool.filter((c) => c.status === "Raw" || c.status === "Graded");
+    const mark = MARK_FILTERS.find((f) => f.key === markFilter);
+    if (mark) list = list.filter(mark.test);
     if (statusFilter === "action") {
       list = list.filter((c) =>
         ["Sell Raw First", "Grade First", "Sell PSA 9", "Sell PSA 10", "Check Comps"].includes(c.sellDecision)
@@ -254,7 +269,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
     if (decisionFilter !== "all") {
       list = list.filter((c) => c.sellDecision === decisionFilter);
     }
-    if (sportFilter !== "all") {
+    if (sportFilter !== "all" && !isPkmn) {
       list = list.filter((c) => c.sport === sportFilter);
     }
     if (locationFilter === "not-in-hand") {
@@ -262,7 +277,11 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
     } else if (locationFilter !== "all") {
       list = list.filter((c) => c.location === locationFilter);
     }
-    if (cardSearch.trim()) list = list.filter((c) => cardMatchesSearch(c, cardSearch));
+    if (cardSearch.trim()) list = list.filter((c) => cardMatchesSearch(isPkmn ? { ...c, sport: c.sport || "Pokémon" } : c, cardSearch));
+    return list;
+  };
+  const filtered = useMemo(() => {
+    const list = applyFilters(enriched, false);
     if (!sortKey) {
       return [...list].sort(
         (a, b) =>
@@ -272,11 +291,11 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       );
     }
     return list;
-  }, [enriched, statusFilter, decisionFilter, sportFilter, locationFilter, sortKey, cardSearch]);
+  }, [enriched, statusFilter, markFilter, decisionFilter, sportFilter, locationFilter, sortKey, cardSearch]);
 
   const filteredPokemonCards = useMemo(
-    () => enrichedPokemonCards.filter((c) => (c.status === "Raw" || c.status === "Graded") && (!cardSearch.trim() || cardMatchesSearch({ ...c, sport: c.sport || "Pokémon" }, cardSearch))),
-    [enrichedPokemonCards, cardSearch]
+    () => applyFilters(enrichedPokemonCards, true),
+    [enrichedPokemonCards, statusFilter, markFilter, decisionFilter, locationFilter, cardSearch]
   );
   // Matches that aren't in the My Cards list (away at grading, listed or sold), so a search for a
   // player finds every copy you have.
@@ -468,8 +487,8 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
   function confirmImport() {
     const data = pendingImport;
     if (!data) return;
-    if (Array.isArray(data.cards)) setCards(withoutCardSight(data.cards, "priceTrend"));
-    if (Array.isArray(data.pokemonCards)) setPokemonCards(withoutCardSight(data.pokemonCards, "priceTrend"));
+    if (Array.isArray(data.cards)) setCards(withGemRateDates(withoutCardSight(data.cards, "priceTrend")));
+    if (Array.isArray(data.pokemonCards)) setPokemonCards(withGemRateDates(withoutCardSight(data.pokemonCards, "priceTrend")));
     if (Array.isArray(data.buyList)) setBuyList(data.buyList);
     if (Array.isArray(data.boxBreaks)) setBoxBreaks(data.boxBreaks);
     if (Array.isArray(data.targets)) setTargets(withoutCardSight(data.targets, "priceCheck"));
@@ -580,6 +599,8 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       setSportFilter={setSportFilter}
       locationFilter={locationFilter}
       setLocationFilter={setLocationFilter}
+      markFilter={markFilter}
+      setMarkFilter={setMarkFilter}
       setSortKey={setSortKey}
       enriched={isPokemon ? enrichedPokemonCards : enriched}
     />
