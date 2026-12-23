@@ -10,43 +10,73 @@ function psaNoSales(c) {
   return (Date.now() - new Date(c.psaNoSalesAt).getTime()) / 86400000 < PSA_CHECK_DAYS;
 }
 
-// Checked recently and its PSA 10 sold for less than grading needs. Moving the card (to the vault,
-// say) changes the grading fee, so that makes it worth asking again.
-function psaTooLow(c) {
+// Checked recently and its PSA 10 sold for less than grading needs. If it needs less now (you moved
+// it to the vault, or the rule changed), it's worth asking again.
+function psaTooLow(c, compute) {
   const b = c.psaBelow;
   if (!b || b.location !== c.location || priceTrusted(c, "psa10")) return false;
-  return (Date.now() - new Date(b.date).getTime()) / 86400000 < PSA_CHECK_DAYS;
+  if ((Date.now() - new Date(b.date).getTime()) / 86400000 >= PSA_CHECK_DAYS) return false;
+  const now = psa10Needed(c, compute);
+  return !now || now.lowest >= b.amount * 0.95;
 }
 
-function psaCheckNeeded(c) {
+function psaCheckNeeded(c, compute) {
   if (c.status !== "Raw" || c.grade || !priceTrusted(c, "raw")) return false;
-  if (psaNoSales(c) || psaTooLow(c)) return false;
+  if (psaNoSales(c) || psaTooLow(c, compute)) return false;
   const info = priceInfoFor(c, "psa10");
   return !priceTrusted(c, "psa10") || daysSincePrice(info.date) >= PSA_CHECK_DAYS;
 }
 
-// The lowest PSA 10 price (A$) at which the app would stop saying NO to grading this raw card. It
-// runs the same calculation as the grade call, so the two always agree. Null if no price would do.
+// The PSA 10 prices (A$) at which grading this raw card starts to pay. They come from the app's own
+// grade call, so the two always agree. Null if no price would do.
+//   from: the call stops being NO      safer: it becomes YES (a PSA 9 wouldn't hurt either)
+//   other: { from, grader, cost } when another company makes it pay at a lower price
+//   lowest: the smaller of from and other.from
 function psa10Needed(card, compute) {
   const raw = Number(card.rawAvg) || 0;
   if (!(raw > 0) || !priceTrusted(card, "raw")) return null;
   const today = new Date().toISOString().slice(0, 10);
   const base = { ...card, psa9Avg: priceTrusted(card, "psa9") ? card.psa9Avg : null, priceInfo: { ...(card.priceInfo || {}), psa10: { source: "you", date: today } } };
-  const pays = (ten) => ["YES", "HIGH RISK"].includes(compute({ ...base, psa10Avg: ten }).gradeCall);
-  let last = Math.floor(raw);
-  for (let ten = Math.max(last + 1, 10); ten <= 6000; ten = Math.ceil(ten * 1.06)) {
-    if (pays(ten)) {
-      for (let t = last + 1; t < ten; t++) if (pays(t)) return t;
-      return ten;
+  const at = (ten) => { const c = { ...base, psa10Avg: ten }; return { c, r: compute(c) }; };
+  // Steps up until `ok`, then back to the exact dollar.
+  const first = (ok, start, max) => {
+    let last = start - 1;
+    for (let ten = start; ten <= max; ten = Math.ceil(ten * 1.06)) {
+      if (ok(ten)) {
+        for (let t = last + 1; t < ten; t++) if (ok(t)) return t;
+        return ten;
+      }
+      last = ten;
     }
-    last = ten;
-  }
-  return null;
+    return null;
+  };
+  const start = Math.max(Math.floor(raw) + 1, 10);
+  const from = first((t) => ["YES", "HIGH RISK"].includes(at(t).r.gradeCall), start, 6000);
+  const safer = from == null ? null : first((t) => at(t).r.gradeCall === "YES", from, 6000);
+  const own = String(effectiveGradingService(card) || "").split(" ")[0];
+  const bestOther = (t) => {
+    const { c, r } = at(t);
+    const choices = bestGradingChoices(c, r);
+    return choices && choices.options.find((o) => o.grader !== own && o.gain >= GRADE_MIN_GAIN * o.total);
+  };
+  const otherFrom = first((t) => Boolean(bestOther(t)), start, from == null ? 6000 : from);
+  const found = otherFrom != null && (from == null || otherFrom < from * 0.95) ? bestOther(otherFrom) : null;
+  const other = found ? { from: otherFrom, grader: found.grader, cost: found.total } : null;
+  if (from == null && !other) return null;
+  return { from, safer, other, own, lowest: other ? other.from : from };
 }
+// One line saying when grading pays, in the currency `money` formats.
+function psaNeededText(need, money) {
+  if (!need) return null;
+  const main = need.from == null ? null : `${need.own} grading pays from a PSA 10 price of ${money(need.from)}${need.safer != null && need.safer > need.from ? `, safer from ${money(need.safer)}` : ""}`;
+  const other = need.other ? `${main ? "" : "Grading pays "}${need.other.grader} from ${money(need.other.from)}` : null;
+  return [main, other].filter(Boolean).join(". ");
+}
+
 // Lower comes first: how many times its raw price a PSA 10 has to sell for, with rookies and
 // numbered cards moved up because their PSA 10s tend to carry bigger premiums.
 function psaCheckOrder(card, needed) {
-  return needed == null ? Infinity : needed / Number(card.rawAvg) / (card.rookie ? 2 : 1) / (card.numbered ? 2 : 1);
+  return needed == null ? Infinity : needed.lowest / Number(card.rawAvg) / (card.rookie ? 2 : 1) / (card.numbered ? 2 : 1);
 }
 
 function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
@@ -57,11 +87,11 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
   const [values, setValues] = useState({});
   const [saved, setSaved] = useState([]); // ids saved since the panel was opened
   const needed = useMemo(
-    () => cards.filter(psaCheckNeeded).map((c) => ({ c, min: psa10Needed(c, compute) })).sort((a, b) => psaCheckOrder(a.c, a.min) - psaCheckOrder(b.c, b.min)),
+    () => cards.filter((c) => psaCheckNeeded(c, compute)).map((c) => ({ c, min: psa10Needed(c, compute) })).sort((a, b) => psaCheckOrder(a.c, a.min) - psaCheckOrder(b.c, b.min)),
     [cards, compute]
   );
   const list = showAll ? needed : needed.slice(0, PSA_CHECK_SHOWN);
-  const results = saved.map((id) => cards.find((c) => c.id === id)).filter(Boolean);
+  const results = saved.map((id) => cards.find((c) => c.id === id)).filter((c) => c && !needed.some((n) => n.c.id === c.id));
   if (!needed.length && !results.length) return null;
 
   const aud = (v) => (Number(v) > 0 ? (currency === "USD" ? convertUsdToAud(Number(v)) : Math.round(Number(v) * 100) / 100) : null);
@@ -86,7 +116,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
   }
   function tooLow(c, min) {
     const today = new Date().toISOString().slice(0, 10);
-    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...x, psaBelow: { date: today, amount: min, location: x.location }, psaNoSalesAt: null } : x)));
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...x, psaBelow: { date: today, amount: min.lowest, location: x.location }, psaNoSalesAt: null } : x)));
     setSaved((s) => [c.id, ...s.filter((id) => id !== c.id)]);
   }
   function checkAgain(c) {
@@ -110,7 +140,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
       {open && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 12.5, color: "#8B90A0", lineHeight: 1.6, marginBottom: 8 }}>
-            Each card shows what a PSA 10 has to sell for before grading is worth the fee. Look at the PSA 10 price on the card's page. If it's lower, press <b>Below that</b>. If it's higher, type the price in and save it. There's no need to do them all: start at the top, and skip any you know won't get there.
+            Each card shows what a PSA 10 has to sell for before grading beats selling raw by 20% of the grading cost, on average. From the safer price, even a PSA 9 leaves you no worse off. Look at the PSA 10 price on the card's page. If it's lower than every price shown, press <b>Below that</b>. If it's higher, type the price in and save it. There's no need to do them all: start at the top, and skip any you know won't get there.
             <div style={{ marginTop: 6 }}>The quickest way is to open the card from your own collection on Hobby Card Index. The link beside each card copies its name so you can search for it instead.</div>
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 6 }}>
@@ -131,10 +161,10 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
             )}
           </div>
           {results.map((c) => {
-            if (psaNoSales(c) || psaTooLow(c)) {
+            if (psaNoSales(c) || psaTooLow(c, compute)) {
               return (
                 <div key={c.id} role="status" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
-                  <span style={{ flex: "1 1 220px" }}>✓ <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>{psaTooLow(c) ? `Not worth grading: a PSA 10 sells for less than ${fmtMoney(c.psaBelow.amount)}.` : "No PSA 10 sales, so no grade call."} It'll ask again in {PSA_CHECK_DAYS} days.</span></span>
+                  <span style={{ flex: "1 1 220px" }}>✓ <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>{c.psaBelow ? `Not worth grading: a PSA 10 sells for less than ${fmtMoney(c.psaBelow.amount)}.` : "No PSA 10 sales, so no grade call."} It'll ask again in {PSA_CHECK_DAYS} days.</span></span>
                   <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => checkAgain(c)}>Undo</button>
                 </div>
               );
@@ -143,6 +173,11 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
             return (
               <div key={c.id} role="status" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
                 <span style={{ flex: "1 1 220px" }}>✓ <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>PSA 10 {fmtMoney(c.psa10Avg)}</span></span>
+                {r.gradeCall === "NO" && (() => {
+                  const b = bestGradingChoices(c, r);
+                  const o = b && b.options.find((x) => x.gain >= GRADE_MIN_GAIN * x.total);
+                  return o ? <span style={{ color: "#C9A227" }}>{o.grader} could pay: about {fmtMoney(o.gain)} more than raw</span> : null;
+                })()}
                 <span>Grade it? <b style={{ color: r.gradeCall === "YES" ? "#6FB08D" : r.gradeCall === "HIGH RISK" ? "#C9A227" : "#C6CAD4" }}>{r.gradeCall}</b></span>
                 <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => onSelect(c.id)}>Open card</button>
               </div>
@@ -156,7 +191,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
               <div key={c.id} style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
                 <span style={{ flex: "1 1 240px", minWidth: 0 }}>
                   <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>{c.card} {c.cardNum} · raw {fmtMoney(c.rawAvg)}</span>
-                  <span style={{ display: "block", color: "#C9A227", marginTop: 2 }}>{min != null ? `Worth grading if a PSA 10 sells for ${inCurrency(min)} or more` : priceTrusted(c, "psa9") ? "Not worth grading: a PSA 9 would lose money" : "Not worth grading at any likely price"}</span>
+                  <span style={{ display: "block", color: "#C9A227", marginTop: 2 }}>{psaNeededText(min, inCurrency) || (priceTrusted(c, "psa9") ? "Not worth grading: a PSA 9 sells for too little" : "Not worth grading at any likely price")}</span>
                 </span>
                 <HciSearchLink card={c} style={{ fontSize: 12, color: "#2FA89A" }}>Hobby Card Index</HciSearchLink>
                 <a href={ebaySoldUrl(`${text} PSA 10`)} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: "#2FA89A" }}>eBay sold</a>
