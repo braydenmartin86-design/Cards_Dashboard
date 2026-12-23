@@ -244,25 +244,34 @@ function hciCardText(row, current) {
   const known = hciWords(set);
   const version = /^base$/i.test(row.parallel) || (row.parallel && hciWords(row.parallel).every((w) => known.includes(w))) ? "" : row.parallel;
   const brand = row.brand && !normalizeCardText(set).includes(normalizeCardText(row.brand)) ? row.brand : "";
-  return [set.startsWith(row.year) ? "" : year, brand, set, version].filter(Boolean).join(" ");
+  return [set.startsWith(row.year) ? "" : year, brand, set, version].filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+}
+// The name to give a card that's already in the app. The print run has its own field, and an
+// autograph Hobby Card Index doesn't mention in the name is kept.
+function hciNameFor(row, card) {
+  let text = hciCardText(row, card.card);
+  if (card.numbered && card.outOf) text = text.replace(/\s*\/\s*\d+\s*$/, "");
+  if (/\bauto(graph)?s?\b/i.test(card.card || "") && !/auto|signature|\bink\b/i.test(text)) text += " Auto";
+  return text;
 }
 
 // Where a card's details differ from Hobby Card Index: [{ field, from, to, ticked }]. Filling in
-// something that's missing is ticked for you; changing what you wrote never is.
+// something that's missing is ticked, and so is the Hobby Card Index name. A different year or number
+// may mean it's the wrong card, so those aren't, and neither is the name when they disagree.
 function hciDetailFixes(row, card, sure) {
   const fixes = [];
   const text = String(card.card || "").trim();
-  const mine = hciWords(text);
-  const theirs = [...new Set(hciWords(`${hciSetName(row)} ${row.parallel}`))].filter((w) => !/^\d+$/.test(w));
-  // Words sellers leave out all the time, so a card missing only these isn't worth renaming.
-  const minor = ["donruss", "ufc", "refractor", "prizm", "prospect", "prospects"];
-  const missing = theirs.filter((w) => !(text && minor.includes(w)) && !mine.some((v) => hciSameWord(w, v)));
-  if (missing.length) fixes.push({ field: "name", label: "Set and version", from: text, to: hciCardText(row, text), ticked: Boolean(sure && !text) });
   const year = (text.match(/\b(?:19|20)\d{2}\b/) || [])[0];
   if (row.year && text && year !== row.year) fixes.push({ field: "year", label: "Year", from: year || "", to: row.year, ticked: Boolean(sure && !year) });
+  // Only real spelling differences: "Cameron Brinks", not "Jaren Jackson Jr" without the full stop.
+  const letters = (s) => normalizeCardText(String(s || "").replace(/['’]/g, "").replace(/-/g, " ")).split(" ").filter(Boolean).sort().join(" ");
+  if (row.player && letters(row.player) !== letters(card.player)) fixes.push({ field: "player", label: "Player", from: card.player, to: row.player, ticked: Boolean(sure) });
   // A number only the saved comp search knows still counts as missing from the card itself.
   const number = card.cardNum || /#\s*[A-Za-z0-9]/.test(text) ? hciCardNumber(card) : "";
   if (row.number && hciNumber(row.number) !== number) fixes.push({ field: "number", label: "Card number", from: number ? card.cardNum || (text.match(/#\s*[A-Za-z0-9-]+/) || [])[0] || "" : "", to: `#${row.number}`, ticked: Boolean(sure && !number) });
+  const name = hciNameFor(row, card);
+  const clash = (year && row.year && year !== row.year) || (number && row.number && hciNumber(row.number) !== number);
+  if (name && name !== text) fixes.unshift({ field: "name", label: "Name", from: text, to: name, ticked: Boolean(sure && !clash) });
   return fixes;
 }
 
@@ -271,8 +280,14 @@ function applyHciDetails(card, row, fixes) {
   const search = card.compSearch ? { ...card.compSearch } : null;
   const has = (f) => fixes.some((x) => x.field === f);
   if (has("name")) {
-    out.card = hciCardText(row, card.card);
+    out.card = hciNameFor(row, card);
+    // The number may only have been in the old name.
+    if (!out.cardNum && row.number) out.cardNum = `#${row.number}`;
     if (search) Object.assign(search, { year: row.year || search.year, set_name: hciSetName(row), parallel_or_variant: row.parallel || "Base" });
+  }
+  if (has("player")) {
+    out.player = row.player;
+    if (search) search.player_name = row.player;
   }
   if (has("year")) {
     const text = String(out.card || "");
@@ -359,11 +374,18 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
     const base = matchHciRows(main.filter((r) => !picked[r.index]), items.filter((i) => !chosen.has(i.id)), rate);
     const byIndex = new Map(base.matches.map((m) => [m.row.index, m]));
     const sold = [...cards, ...pokemonCards].filter((c) => c.status === "Sold" && c.player).map((c) => ({ card: c, cost: Number(c.paid) || 0 }));
+    // A row that isn't in the app is added as a new card, unless it might be one you've sold or one
+    // that just didn't match (a card of the same player in the app has no row of its own).
+    const isNewRow = (row) => {
+      const m = byIndex.get(row.index);
+      return Boolean(m && !m.item && row.player && !sold.some((s) => (hciScore(row, s, rate) || 0) >= HCI_SURE) && !base.unusedItems.some((i) => hciSameName(row.player, i.card.player)));
+    };
     const lines = main.map((row) => {
-      if (picked[row.index] === "__new" || picked[row.index] === "__none") {
-        const isNew = picked[row.index] === "__new";
+      const auto = !picked[row.index] && isNewRow(row);
+      if (auto || picked[row.index] === "__new" || picked[row.index] === "__none") {
+        const isNew = auto || picked[row.index] === "__new";
         const aud = row.valueUsd == null ? null : Math.round(row.valueUsd * rate * 100) / 100;
-        return { row, item: null, isNew, fixes: [], psa: [], plan: { status: isNew ? "new" : "unmatched", slot: row.grade === "raw" ? "raw" : valueSlotForGrade(row.grade), aud, ticked: false, note: isNew ? "Will be added as a new card" : "Left out" } };
+        return { row, item: null, isNew, fixes: [], psa: [], plan: { status: isNew ? "new" : "unmatched", slot: row.grade === "raw" ? "raw" : valueSlotForGrade(row.grade), aud, ticked: false, note: isNew ? "New card, will be added" : "Left out" } };
       }
       const m = picked[row.index] ? { row, item: items.find((i) => i.id === picked[row.index]) || null, score: 0, sure: true, byHand: true } : byIndex.get(row.index);
       const plan = hciPlan(m, rate);
@@ -498,7 +520,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
 
           {filter === "details" && (
             <div style={{ fontSize: 12.5, color: "#8B90A0", marginBottom: 10, lineHeight: 1.6 }}>
-              Your details on the left, Hobby Card Index on the right. Missing ones are ticked for you. Check the rest against the card itself.{" "}
+              Your details on the left, Hobby Card Index on the right. Its names are ticked, and so is anything you were missing. Different years and numbers aren't, so check those against the card itself.{" "}
               <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "3px 9px" }} onClick={() => setFixes(false)}>Untick all details</button>
             </div>
           )}
@@ -524,7 +546,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
                       </label>
                     ))}
                     {pickable && (
-                      <select aria-label={`Card for ${row.player}`} value={item ? item.id : picked[row.index] || ""} onChange={(e) => { setPicked({ ...picked, [row.index]: e.target.value || undefined }); setTicks({ ...ticks, [row.index]: undefined }); setFixTicks(Object.fromEntries(Object.entries(fixTicks).filter(([k]) => !k.startsWith(`${row.index}:`)))); }} style={{ marginTop: 5, fontSize: 12, padding: "5px 8px", maxWidth: 420 }}>
+                      <select aria-label={`Card for ${row.player}`} value={item ? item.id : l.isNew ? "__new" : picked[row.index] || ""} onChange={(e) => { setPicked({ ...picked, [row.index]: e.target.value || undefined }); setTicks({ ...ticks, [row.index]: undefined }); setFixTicks(Object.fromEntries(Object.entries(fixTicks).filter(([k]) => !k.startsWith(`${row.index}:`)))); }} style={{ marginTop: 5, fontSize: 12, padding: "5px 8px", maxWidth: 420 }}>
                         {!item && <option value="">Choose…</option>}
                         <option value="__new">+ Add as a new card</option>
                         <option value="__none">Leave it out</option>

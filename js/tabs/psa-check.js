@@ -17,9 +17,7 @@ const usesDefaultOdds = (card) => ["Default", "Your rate"].includes(gradingExpec
 function needsGemRate(card, computed) {
   if (card.status !== "Raw" || card.grade || card.noGemRate || !usesDefaultOdds(card)) return false;
   if (!priceTrusted(card, "raw") || !priceTrusted(card, "psa10")) return false;
-  if ((computed.psa10GGR ?? -1) >= 0) return true;
-  const choices = bestGradingChoices(card, computed);
-  return Boolean(choices && choices.options.some((o) => o.if10 >= 0));
+  return (computed.psa10GGR ?? -1) >= 0;
 }
 
 // Enter the gem rate straight from the card, when it matters.
@@ -49,7 +47,7 @@ function psaTooLow(c, compute) {
   if (!b || b.location !== c.location || priceTrusted(c, "psa10")) return false;
   if ((Date.now() - new Date(b.date).getTime()) / 86400000 >= PSA_CHECK_DAYS) return false;
   const now = psa10Needed(c, compute);
-  return !now || (b.even ? now.skip : now.lowest) >= b.amount * 0.95;
+  return !now || (b.even ? now.skip : now.from) >= b.amount * 0.95;
 }
 
 function psaCheckNeeded(c, compute) {
@@ -63,9 +61,7 @@ function psaCheckNeeded(c, compute) {
 // grade call, so the two always agree. Null if no price would do.
 //   even: a 10 covers what you paid, the grading and selling fees
 //   from: worth the risk of a lower grade, so the call stops being NO
-//   other: { even, from, grader } when another company makes it pay at a lower price
-//   lowest: the smaller of from and other.from
-//   skip: below this there's no point looking further. That's `lowest` with a gem rate, but only the
+//   skip: below this there's no point looking further. That's `from` with a gem rate, but only the
 //         break-even price without one, because the default odds could be well off.
 function psa10Needed(card, compute) {
   const raw = Number(card.rawAvg) || 0;
@@ -89,39 +85,24 @@ function psa10Needed(card, compute) {
   const from = first((t) => ["YES", "HIGH RISK"].includes(at(t).r.gradeCall), start, 6000);
   const even = first((t) => (at(t).r.psa10GGR ?? -1) >= 0, start, 6000);
   const own = String(effectiveGradingService(card) || "").split(" ")[0];
-  const bestOther = (t) => {
-    const { c, r } = at(t);
-    const choices = bestGradingChoices(c, r);
-    return choices && choices.options.find((o) => o.grader !== own && o.gain >= GRADE_MIN_GAIN * o.total);
-  };
-  const otherFrom = first((t) => Boolean(bestOther(t)), start, from == null ? 6000 : from);
-  const found = otherFrom != null && (from == null || otherFrom < from * 0.95) ? bestOther(otherFrom) : null;
-  const otherEven = found && first((t) => {
-    const { c, r } = at(t);
-    const choices = bestGradingChoices(c, r);
-    return Boolean(choices && choices.options.some((o) => o.grader === found.grader && o.if10 >= 0));
-  }, start, otherFrom);
-  const other = found ? { even: otherEven, from: otherFrom, grader: found.grader } : null;
-  if (from == null && !other) return null;
-  const lowest = other ? other.from : from;
-  const evens = [even === start ? null : even, other && other.even].filter((v) => v != null);
+  if (from == null) return null;
   const guess = usesDefaultOdds(card) && !card.noGemRate;
-  const skip = guess && evens.length ? Math.min(...evens) : lowest;
+  // Below this there is nothing more to check. See `skip` above.
+  const skipIsEven = guess && even != null && even !== start;
   // At the raw price itself it already breaks even, so there's nothing useful to show.
-  return { even: even === start ? null : even, from, other, own, p10: gradingExpectationFor(card).p10, guess, lowest, skip, skipIsEven: skip !== lowest };
+  return { even: even === start ? null : even, from, own, p10: gradingExpectationFor(card).p10, guess, skip: skipIsEven ? even : from, skipIsEven };
 }
-// One line per grading company, in the currency `money` formats:
-// "PSA: breaks even at A$179 if it gets a 10. Worth the risk from A$375 (35% chance of a 10)."
+// "Breaks even at A$179 if it gets a 10. Worth the risk from A$375 (35% chance of a 10)."
 function psaNeededLines(need, money) {
   if (!need) return [];
-  const line = (name, even, from) => `${name}: ${even != null ? `breaks even at ${money(even)} if it gets a 10. ` : ""}${from != null ? `Worth the risk from ${money(from)} (${Math.round(need.p10 * 100)}% chance of a 10${need.guess ? ", a guess" : ""}).` : "Not worth the risk, because a 9 sells for too little."}`;
-  return [line(need.own, need.even, need.from), need.other && line(need.other.grader, need.other.even, need.other.from)].filter(Boolean);
+  const name = need.own && need.own !== "PSA" ? `${need.own}: ` : "";
+  return [`${name}${need.even != null ? `Breaks even at ${money(need.even)} if it gets a 10. ` : ""}Worth the risk from ${money(need.from)} (${Math.round(need.p10 * 100)}% chance of a 10${need.guess ? ", a guess" : ""}).`];
 }
 
 // Lower comes first: how many times its raw price a PSA 10 has to sell for, with rookies and
 // numbered cards moved up because their PSA 10s tend to carry bigger premiums.
 function psaCheckOrder(card, needed) {
-  return needed == null ? Infinity : needed.lowest / Number(card.rawAvg) / (card.rookie ? 2 : 1) / (card.numbered ? 2 : 1);
+  return needed == null ? Infinity : needed.from / Number(card.rawAvg) / (card.rookie ? 2 : 1) / (card.numbered ? 2 : 1);
 }
 
 function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
@@ -219,11 +200,6 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
             return (
               <div key={c.id} role="status" style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", padding: "8px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
                 <span style={{ flex: "1 1 220px" }}>✓ <b>{c.player}</b> <span style={{ color: "#8B90A0" }}>PSA 10 {fmtMoney(c.psa10Avg)}{r.psa10GGR != null && ` · if it gets a 10: ${gain(r.psa10GGR)}`}{r.psa9GGR != null && ` · a 9: ${gain(r.psa9GGR)}${r.psa9Estimate != null ? " (estimated)" : ""}`}</span></span>
-                {r.gradeCall === "NO" && (() => {
-                  const b = bestGradingChoices(c, r);
-                  const o = b && b.options.find((x) => x.gain >= GRADE_MIN_GAIN * x.total);
-                  return o ? <span style={{ color: "#C9A227" }}>{o.grader} could pay: about {fmtMoney(o.gain)} more than raw</span> : null;
-                })()}
                 <span>Grade it? <b style={{ color: r.gradeCall === "YES" ? "#6FB08D" : r.gradeCall === "HIGH RISK" ? "#C9A227" : "#C6CAD4" }}>{r.gradeCall}</b></span>
                 <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 10px" }} onClick={() => onSelect(c.id)}>Open card</button>
               </div>
