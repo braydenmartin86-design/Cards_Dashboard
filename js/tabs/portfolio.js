@@ -472,7 +472,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
           ) : (
             <>
               <b>{psaNoSales(card) ? `No PSA 10 sales found when you checked on ${shortPriceDate(card.psaNoSalesAt)}.` : "Not enough data yet."}</b> It needs a {missing} price.
-              {min10 && <> <b>{psaNeededText(min10, (v) => fmtMoney(v).replace(/\.00$/, ""))}.</b></>} Add prices with PSA price check on My Cards, or with Update Comps.
+              {psaNeededLines(min10, (v) => fmtMoney(v).replace(/\.00$/, "")).map((l) => <span key={l} style={{ display: "block", color: "#C9A227" }}>{l}</span>)} Add prices with PSA price check on My Cards, or with Update Comps.
             </>
           )}
           {old.length > 0 && (
