@@ -238,7 +238,7 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
       {open && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 12.5, color: "#8B90A0", lineHeight: 1.6, marginBottom: 8 }}>
-            Each card shows two PSA 10 prices. <b>Breaks even</b> covers the card, grading and selling fees, but only if it gets a 10. <b>Worth the risk</b> also covers the times it gets a 9 or lower. Look at the PSA 10 price on the card's page. If it's too low, press the <b>Under</b> button. Otherwise type the price in and save it. If it needs a gem rate, it shows up in Gem rate check. There's no need to do them all: start at the top, and skip any you know won't get there.
+            Each card shows two PSA 10 prices. <b>Breaks even</b> covers the card, grading and selling fees, but only if it gets a 10. <b>Worth the risk</b> also covers the times it gets a 9 or lower. Look at the PSA 10 price on the card's page. If it's too low, press the <b>Under</b> button. Otherwise type the price in and save it. If it needs a gem rate, it shows up in Gem rate check. To skip the typing, use "Get PSA 9 and 10 prices automatically" when you import from Hobby Card Index. Otherwise there's no need to do them all: start at the top, and skip any you know won't get there.
             <div style={{ marginTop: 6 }}>The quickest way is to open the card from your own collection on Hobby Card Index. The link beside each card copies its name so you can search for it instead.</div>
           </div>
           <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 6 }}>
