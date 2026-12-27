@@ -589,8 +589,11 @@ function pcSportscardsViaSmcFee(priceAud) {
 // of free selling, so earlier sales keep the fee they were charged.
 const SELLING_SETTINGS_KEY = "cardflip_ev_selling_settings_v1";
 const DEFAULT_FEE_PCT = 0.137;
-let EBAY_ACCOUNT = { plan: "pro", freeFrom: null };
-const ebaySellsFree = (day) => EBAY_ACCOUNT.plan === "free" && (day === undefined || Boolean(day && String(day).slice(0, 10) >= (EBAY_ACCOUNT.freeFrom || "")));
+let EBAY_ACCOUNT = { plan: "free", freeFrom: "2026-05-12" };
+// day: undefined = selling from now on; null = a finished sale with no date, judged as if it sold today.
+const ebaySellsFree = (day) =>
+  EBAY_ACCOUNT.plan === "free" &&
+  (day === undefined || String(day || new Date().toISOString()).slice(0, 10) >= (EBAY_ACCOUNT.freeFrom || ""));
 
 // The selling fee (as a share of the price) for a card. A rate you typed on the card is always used,
 // 0 included. Cards in the US vault sell there, so free selling in Australia doesn't cover them.
