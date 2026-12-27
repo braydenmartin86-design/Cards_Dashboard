@@ -74,6 +74,22 @@ function App() {
     storageSet(GRADING_SETTINGS_KEY, { useMyRates: on });
   }
 
+  // Your eBay account type, used for every selling fee below. Set before anything renders.
+  const [ebayAccount, setEbayAccount] = useState(EBAY_ACCOUNT);
+  useEffect(() => {
+    storageGet(SELLING_SETTINGS_KEY).then((s) => s && s.ebay && setEbayAccount(s.ebay));
+  }, []);
+  EBAY_ACCOUNT = ebayAccount;
+  useEffect(() => {
+    setCards((p) => [...p]);
+    setPokemonCards((p) => [...p]);
+    setBuyList((p) => [...p]);
+  }, [ebayAccount]);
+  function changeEbayAccount(next) {
+    setEbayAccount(next);
+    storageSet(SELLING_SETTINGS_KEY, { ebay: next });
+  }
+
   // Prevent the mouse scroll wheel from silently changing a focused number input's value —
   // a common browser default that causes accidental edits while scrolling past a field.
   useEffect(() => {
@@ -219,7 +235,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       cards.map((c) => {
         const computed = computeCard(c);
         const listing = recommendedListing(computed);
-        const expectedListProfit = listing ? listing.listPrice * (1 - (computed.feesPct || 0.13)) - computed.totalCost : null;
+        const expectedListProfit = listing ? listing.listPrice * (1 - (sellingFeePct(computed))) - computed.totalCost : null;
         return { ...computed, expectedListProfit };
       }),
     [cards]
@@ -231,7 +247,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
         const computed = computePokemonCard(card);
         // Worked out fresh every time, like sports cards — never a value saved on the card earlier.
         const listing = recommendedListing(computed);
-        const expectedListProfit = listing ? listing.listPrice * (1 - (computed.feesPct || 0.13)) - computed.totalCost : null;
+        const expectedListProfit = listing ? listing.listPrice * (1 - (sellingFeePct(computed))) - computed.totalCost : null;
         return {
           ...card,
           ...computed,
@@ -317,18 +333,24 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
     const qty = (c) => Number(c.quantity) || 1;
     const active = enriched.filter((c) => c.status !== "Sold");
     const invested = active.reduce((s, c) => s + c.totalCost * qty(c), 0);
-    const potentialRaw = active.reduce((s, c) => s + (c.rawGGR || 0) * qty(c), 0);
+    // A card with no raw price isn't a total loss, it's just unknown.
+    const potentialRaw = active.reduce((s, c) => s + (priceTrusted(c, "raw") ? c.rawGGR || 0 : 0) * qty(c), 0);
     const count = active.reduce((s, c) => s + qty(c), 0);
-    return { invested, potentialRaw, count };
+    const realised = enriched.filter((c) => c.status === "Sold").reduce((s, c) => s + (c.realisedProfit || 0) * qty(c), 0);
+    const actionable = active.filter((c) => ["Sell Raw First", "Grade First", "Sell PSA 9", "Sell PSA 10", "Check Comps"].includes(c.sellDecision)).length;
+    return { invested, potentialRaw, count, realised, actionable, overallROI: invested > 0 ? (potentialRaw + realised) / invested : null };
   }, [enriched]);
 
   const pokemonTotals = useMemo(() => {
     const qty = (c) => Number(c.quantity) || 1;
     const active = enrichedPokemonCards.filter((c) => c.status !== "Sold");
     const invested = active.reduce((s, c) => s + c.totalCost * qty(c), 0);
-    const potentialRaw = active.reduce((s, c) => s + (c.rawGGR || 0) * qty(c), 0);
+    // A card with no raw price isn't a total loss, it's just unknown.
+    const potentialRaw = active.reduce((s, c) => s + (priceTrusted(c, "raw") ? c.rawGGR || 0 : 0) * qty(c), 0);
     const count = active.reduce((s, c) => s + qty(c), 0);
-    return { invested, potentialRaw, count };
+    const realised = enrichedPokemonCards.filter((c) => c.status === "Sold").reduce((s, c) => s + (c.realisedProfit || 0) * qty(c), 0);
+    const actionable = active.filter((c) => ["Sell Raw First", "Grade First", "Sell PSA 9", "Sell PSA 10", "Check Comps"].includes(c.sellDecision)).length;
+    return { invested, potentialRaw, count, realised, actionable, overallROI: invested > 0 ? (potentialRaw + realised) / invested : null };
   }, [enrichedPokemonCards]);
 
   function addCard(card) {
@@ -623,6 +645,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
   </>
 )}
 
+       {tab === "sales" && <EbayAccountSwitch account={ebayAccount} onChange={changeEbayAccount} />}
        {tab === "sales" && (
   <MySales
     items={salesItems}

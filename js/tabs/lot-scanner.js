@@ -749,7 +749,7 @@ function LotScannerCard({ card, added, isVerifying, onVerify, onAddBuy, onAddTar
             </div>
           ))}
           <div style={{ gridColumn: "1 / -1", fontSize: 11, color: "#6B7180" }}>
-            Fix anything Gemini read wrong, then Verify Price and the eBay link use these details. For raw cards the card # is
+            Fix anything Gemini read wrong, then the eBay link uses these details. For raw cards the card # is
             usually on the back — adding it gives the most exact matches.
           </div>
         </div>

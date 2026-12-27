@@ -576,7 +576,7 @@ function MarketKitMaker({ onAdd }) {
   return (
     <div style={{ border: "1px solid #2C303B", borderRadius: 10, padding: "14px 16px", background: "#191B22", marginBottom: 24 }}>
       <div style={{ fontSize: 12.5, color: "#A7ADBB", lineHeight: 1.6, marginBottom: 12 }}>
-        Make a kit for any card, owned or not. Look up the prices first (eBay sold, Terapeak, or Market Movers for older sales and price charts), then type them here.
+        Make a kit for any card, owned or not. Look up the prices first (eBay sold, Terapeak, or Hobby Card Index for price charts), then type them here.
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(180px, 1fr))", gap: 10, marginBottom: 12 }}>
         <div style={{ gridColumn: "1 / -1" }}>
@@ -681,7 +681,7 @@ function MoversBox({ onAdd }) {
   return (
     <div style={{ border: "1px solid #2C303B", borderRadius: 10, padding: "14px 16px", background: "#191B22", marginBottom: 24 }}>
       <div style={{ fontSize: 12.5, color: "#A7ADBB", lineHeight: 1.6, marginBottom: 10 }}>
-        Once a week, open the movers list in Market Movers (in AUD) and type in the 3–5 most interesting cards. You'll get a weekly roundup Short, plus a kit for any single card.
+        Once a week, open the Market Movers page on Hobby Card Index and type in the 3–5 most interesting cards. You'll get a weekly roundup Short, plus a kit for any single card.
         {age >= 7 && rows.length > 0 && <span style={{ color: "#C9A227" }}> This list is {age} days old. Clear it for a new week.</span>}
       </div>
       <form onSubmit={addRow} style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "flex-end", marginBottom: 10 }}>
