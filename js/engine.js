@@ -132,7 +132,7 @@ function bestGradingChoices(card, computed) {
   const raw = Number(card.rawAvg) || 0;
   if (!v10 && !v9) return null;
   const sport = card.sport;
-  const fees = card.feesPct || 0.13;
+  const fees = sellingFeePct(card);
   const exp = gradingExpectationFor(card);
   const p10 = exp.p10;
   const p9 = exp.p9;
@@ -583,11 +583,33 @@ function pcSportscardsViaSmcFee(priceAud) {
   return priceAud * (cut + 0.01) + currentUsdToAudRate();
 }
 
-function estimateSellingFee(method, price) {
+// ===== Your eBay account =====
+// eBay.com.au (since 12 May 2026): no selling fee without a Pro plan if you sell A$25,000 or less a
+// year; Pro plans pay up to 13.4% + 30c. Set from the switch on My Sales. `freeFrom` is the first day
+// of free selling, so earlier sales keep the fee they were charged.
+const SELLING_SETTINGS_KEY = "cardflip_ev_selling_settings_v1";
+const DEFAULT_FEE_PCT = 0.137;
+let EBAY_ACCOUNT = { plan: "pro", freeFrom: null };
+const ebaySellsFree = (day) => EBAY_ACCOUNT.plan === "free" && (day === undefined || Boolean(day && String(day).slice(0, 10) >= (EBAY_ACCOUNT.freeFrom || "")));
+
+// The selling fee (as a share of the price) for a card. A rate you typed on the card is always used,
+// 0 included. Cards in the US vault sell there, so free selling in Australia doesn't cover them.
+function sellingFeePct(c) {
+  const own = c && c.feesPct;
+  const isDefault = own == null || own === "" || Number.isNaN(Number(own)) || Number(own) === DEFAULT_FEE_PCT || Number(own) === 0.13;
+  if (!isDefault) return Number(own);
+  const inUs = /vault/i.test((c && c.location) || "") || /^SMC/.test((c && c.sellingMethod) || "");
+  // A finished sale keeps the fee that applied on the day.
+  const day = c && c.status === "Sold" ? c.dateSold || null : undefined;
+  return ebaySellsFree(day) && !inUs ? 0 : Number(own) || DEFAULT_FEE_PCT;
+}
+
+// `soldOn` is only given for finished sales.
+function estimateSellingFee(method, price, soldOn) {
   const p = Number(price) || 0;
   switch (method) {
     case "eBay":
-      return p * 0.1325 + 0.3;
+      return ebaySellsFree(soldOn) ? 0 : p * 0.134 + 0.3;
     case "eBay Live":
       return p * 0.089 + 0.3;
     case "Whatnot":
@@ -627,7 +649,7 @@ function netSaleProceeds(c, fees) {
   const price = Number(c.actualSellPrice);
   const shipping = Number(c.consignmentShipping) || 0;
   if (c.actualFeesPaid != null && c.actualFeesPaid !== "") return price - Number(c.actualFeesPaid) - shipping;
-  const platformFee = c.sellingMethod ? estimateSellingFee(c.sellingMethod, price) : null;
+  const platformFee = c.sellingMethod ? estimateSellingFee(c.sellingMethod, price, c.dateSold || null) : null;
   if (platformFee != null) return price - platformFee - shipping;
   return price * (1 - fees);
 }
@@ -636,9 +658,9 @@ function netSaleProceeds(c, fees) {
 function saleFeesUsed(c, fees) {
   const price = Number(c.actualSellPrice) || 0;
   if (c.actualFeesPaid != null && c.actualFeesPaid !== "") return { amount: Number(c.actualFeesPaid), source: "actual" };
-  const platformFee = c.sellingMethod ? estimateSellingFee(c.sellingMethod, price) : null;
+  const platformFee = c.sellingMethod ? estimateSellingFee(c.sellingMethod, price, c.dateSold || null) : null;
   if (platformFee != null) return { amount: platformFee, source: "platform" };
-  return { amount: price * (fees || 0.13), source: "flat" };
+  return { amount: price * (fees ?? DEFAULT_FEE_PCT), source: "flat" };
 }
 
 function computeCard(c) {
@@ -646,7 +668,7 @@ function computeCard(c) {
   if (!c) return {};
 
   const holdingCost = (c.shipMyCards || "").toLowerCase() === "yes" ? 4.5 : 0;
-  const fees = c.feesPct || 0.13;
+  const fees = sellingFeePct(c);
   const grade = (c.grade || "").toLowerCase();
   const status = c.status;
 
@@ -833,7 +855,7 @@ let sellDecision = "";
 // Pokemon sheet decision engine
 function computePokemonCard(c) {
   const holdingCost = (c.shipMyCards || "").toLowerCase() === "yes" ? 4.5 : 0;
-  const fees = c.feesPct || 0.13;
+  const fees = sellingFeePct(c);
   const status = c.status;
   const isActive = status === "Raw" || status === "Graded";
 
@@ -1022,7 +1044,7 @@ function computeBuy(b) {
   const usingSMC = b.shipMyCards === "ShipMyCards";
   const targetROI = usingSMC ? 0.5 : 0.4;
   const holdingFee = usingSMC ? 4.5 : 0;
-  const fees = b.feesPct || 0.13; // Default 13% eBay/platform fees if not passed
+  const fees = sellingFeePct(b); // Default 13% eBay/platform fees if not passed
 
   const gradeLevel = (b.psaLevel || "").toLowerCase();
   let riskAdjust = 0;
@@ -1299,7 +1321,7 @@ function sellOrWait(card, listing) {
   const idx = SEASON_MONTHS.indexOf(season.nextSellMonth);
   const target = new Date(now.getFullYear() + (idx <= now.getMonth() ? 1 : 0), idx, 1);
   const weeks = Math.max(1, Math.round((target - now) / (7 * 86400000)));
-  const gain = value * SEASON_UPLIFT * (1 - (card.feesPct || 0.13));
+  const gain = value * SEASON_UPLIFT * (1 - (sellingFeePct(card)));
   const trend = card.priceTrend && card.priceTrend.points && typeof trendChangePct === "function" ? trendChangePct(card.priceTrend.points) : null;
   const when = `The next ${season.sportLabel} sell window (${season.nextSellMonth}) is about ${weeks} week${weeks === 1 ? "" : "s"} away`;
 

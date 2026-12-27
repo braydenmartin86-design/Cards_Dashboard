@@ -3,9 +3,10 @@
 const FEE_COMPARISON = [
   { platform: "eBay Live", fee: "~8.9% + $0.30", note: "Cheaper than standard eBay, but needs an approved account + enough volume/following to fill a stream" },
   { platform: "COMC Direct 2 eBay Live", fee: "$5 + 8% (5% on $1,000+)", note: "Gets eBay Live's audience without you needing your own following — send cards in, they stream them" },
-  { platform: "Whatnot (AU promo hours)", fee: "~7% all-in", note: "2am-4pm AEST/AEDT daily, through Dec 31 2026 — same following/volume caveat as eBay Live" },
+  { platform: "Whatnot (AU promo hours)", fee: "~7% all-in", note: "2am-4pm AEST/AEDT daily, through Dec 31 2026 — same following/volume caveat as eBay Live", until: "2026-12-31" },
   { platform: "Whatnot (standard)", fee: "~10.9% + $0.30", note: "8% commission + processing, outside promo hours" },
-  { platform: "Standard eBay", fee: "~13.25% + $0.30", note: "No Store subscription, always available, no approval gate" },
+  { platform: "eBay.com.au, no plan", fee: "0% (3% if delivered overseas)", note: "Free selling: A$25,000 or less a year and no Pro plan. The buyer pays eBay a protection fee of about 4–8% on top, so your price looks a bit higher to them" },
+  { platform: "eBay.com.au, Pro plan or Store", fee: "up to 13.4% + $0.30", note: "Paid plans take slightly less but cost A$27.45 a month or more" },
   { platform: "ShipMyCards Marketplace", fee: "1%", note: "Cheapest, but very few buyers (~24 listings when checked, Oct 2026) — only worth a week's try for cards under US$50" },
   { platform: "Fanatics Collect auction (via SMC)", fee: "1% + US$3 (buyer pays 20% premium)", note: "Graded only, US$50+ minimum" },
   { platform: "PC Sportscards eBay (via SMC)", fee: "~14% + US$1 (18% under US$50)", note: "Fastest ShipMyCards option, eBay's full audience" },
@@ -37,7 +38,7 @@ function SellingPlaybook() {
             </tr>
           </thead>
           <tbody>
-            {FEE_COMPARISON.map((f, i) => (
+            {FEE_COMPARISON.filter((f) => !f.until || new Date() <= new Date(f.until + "T23:59:59")).map((f, i) => (
               <tr key={i} style={{ borderTop: "1px solid #24272F" }}>
                 <td style={{ padding: "8px 12px", fontWeight: 600, color: "#EDEAE1" }}>{f.platform}</td>
                 <td style={{ padding: "8px 12px", color: "#C9A227" }} className="mono">{f.fee}</td>
@@ -82,8 +83,8 @@ function SellingPlaybook() {
           color="#C9A227"
           body="Live-platform fees only apply once you're actually live, which needs seller approval plus enough volume or a following to fill a stream. Not worth building for one card — factor that in before chasing the cheapest number on paper."
           steps={[
-            "Standard eBay is the realistic default for a single card or small batch with no existing following — ~13.25% + $0.30, always available, no approval gate",
-            "eBay Live if you have an approved account and enough cards to fill a stream, or an existing following — ~8.9% + $0.30, genuinely cheaper than standard eBay",
+            "Standard eBay is the realistic default for a single card or small batch with no existing following. With no Pro plan it's free to sell within Australia; on a plan it's up to 13.4% + $0.30",
+            "eBay Live if you have an approved account and enough cards to fill a stream, or an existing following — ~8.9% + $0.30, cheaper than eBay on a Pro plan, but not than free selling",
             "Whatnot during Australian promo hours (2am-4pm AEST/AEDT, through Dec 2026) — ~7% all-in, same following/volume caveat applies",
             "Want eBay Live's cheaper fee without building a following? COMC's \"Direct 2 eBay Live\" service runs your card through their established stream for $5 + 8% (5% on $1,000+ sales)",
             "Facebook Marketplace/local groups for a quick no-fee sale if you're not fussed about buyer protection and can meet locally",

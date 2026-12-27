@@ -7,7 +7,7 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
     const qty = (c) => Number(c.quantity) || 1;
     const active = allEnriched.filter((c) => c.status !== "Sold");
     const invested = active.reduce((s, c) => s + c.totalCost * qty(c), 0);
-    const potentialRaw = active.reduce((s, c) => s + (c.rawGGR ?? 0) * qty(c), 0);
+    const potentialRaw = active.reduce((s, c) => s + (priceTrusted(c, "raw") ? c.rawGGR ?? 0 : 0) * qty(c), 0);
     const realised = allEnriched.filter((c) => c.status === "Sold").reduce((s, c) => s + (c.realisedProfit ?? 0) * qty(c), 0);
     const soldCost = allEnriched.filter((c) => c.status === "Sold").reduce((s, c) => s + c.totalCost * qty(c), 0);
     const totalInvested = invested + soldCost;
@@ -171,8 +171,10 @@ const AGE_BUCKETS = [
 const AGING_DAYS = 60;
 
 function daysHeld(card) {
-  if (!card.datePurchased) return null;
-  const d = new Date(card.datePurchased);
+  // Without a purchase date, a listed card has been held at least since it was listed.
+  const since = card.datePurchased || (card.status === "Listed" ? card.dateListed : null);
+  if (!since) return null;
+  const d = new Date(since);
   return isNaN(d.getTime()) ? null : Math.max(0, Math.floor((Date.now() - d.getTime()) / 86400000));
 }
 
@@ -185,7 +187,7 @@ function currentMarketValue(card) {
 
 function agingAdvice(card) {
   const value = currentMarketValue(card);
-  const fees = card.feesPct || 0.13;
+  const fees = sellingFeePct(card);
   const breakEven = card.totalCost / (1 - fees);
   const trend = card.priceTrend ? trendChangePct(card.priceTrend.points) : null;
   const falling = trend != null && trend <= -0.05;
@@ -209,7 +211,8 @@ function AgingStock({ cards, pokemonCards, setTab }) {
   );
   const qty = (c) => Number(c.quantity) || 1;
   const dated = held.filter((c) => c._days != null);
-  if (!dated.length) return null;
+  if (!held.length) return null;
+  const undated = held.length - dated.length;
 
   const buckets = AGE_BUCKETS.map((b) => {
     const inBucket = dated.filter((c) => c._days >= b.min && c._days < b.max);
@@ -227,7 +230,7 @@ function AgingStock({ cards, pokemonCards, setTab }) {
           ))}
         </div>
         {old.length === 0 ? (
-          <EmptyRow text={`Nothing held longer than ${AGING_DAYS} days — stock is turning over well.`} />
+          <EmptyRow text={undated ? `Nothing with a date has been held longer than ${AGING_DAYS} days.` : `Nothing held longer than ${AGING_DAYS} days — stock is turning over well.`} />
         ) : (
           <>
             <div style={{ fontSize: 11.5, color: "#8B90A0", margin: "2px 0 4px" }}>
@@ -249,6 +252,11 @@ function AgingStock({ cards, pokemonCards, setTab }) {
               );
             })}
           </>
+        )}
+        {undated > 0 && (
+          <div style={{ fontSize: 12, color: "#C9A227", marginTop: 6 }}>
+            {undated} card{undated === 1 ? " has" : "s have"} no purchase date, so {undated === 1 ? "it isn't" : "they aren't"} counted here. Add one under Edit details.
+          </div>
         )}
       </DashCard>
     </div>
@@ -284,7 +292,7 @@ function priceMoveFor(c) {
   if (!(age <= PRICE_MOVE_MAX_AGE_DAYS)) return null;
   const change = (last.value - prev.value) / prev.value;
   if (Math.abs(change) < PRICE_MOVE_PCT) return null;
-  const fees = c.feesPct || 0.13;
+  const fees = sellingFeePct(c);
   const profit = last.value * (1 - fees) - c.totalCost;
   const trend = c.priceTrend && c.priceTrend.points ? trendChangePct(c.priceTrend.points) : null;
   return { card: c, tier, last, prev, change, profit, trend };

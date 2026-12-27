@@ -546,7 +546,7 @@ function MoneyPlanner({ balance, b, update, cards, pokemonCards, targets, buyLis
 
   // 💵 What selling the "sell" cards would free up.
   const sellCards = all.filter((c) => ["Sell Raw First", "Sell PSA 9", "Sell PSA 10"].includes(c.sellDecision));
-  const freeUp = sellCards.reduce((s, c) => s + (((c.sellDecision === "Sell Raw First" ? c.rawAvg : ownGradeValue(c)) || 0) * (1 - (c.feesPct || 0.13))) * (Number(c.quantity) || 1), 0);
+  const freeUp = sellCards.reduce((s, c) => s + (((c.sellDecision === "Sell Raw First" ? c.rawAvg : ownGradeValue(c)) || 0) * (1 - (sellingFeePct(c)))) * (Number(c.quantity) || 1), 0);
 
   const box = { border: "1px solid #2C303B", borderRadius: 10, padding: "14px 16px", background: "#191B22", marginBottom: 14 };
   const cheapest = Math.min(...ranked.map((o) => o.cost), shipOpt && shipWorth ? shipCost : Infinity, MIN_SHOP);

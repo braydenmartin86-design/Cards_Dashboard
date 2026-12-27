@@ -1,12 +1,42 @@
 // ===== My Sales =====
 
+// Which eBay account you sell from. It changes every eBay selling fee in the app.
+function EbayAccountSwitch({ account, onChange }) {
+  const free = account.plan === "free";
+  const now = new Date();
+  const nextMonth = new Date(now.getFullYear(), now.getMonth() + 1, 1);
+  const iso = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+  return (
+    <div style={{ border: "1px solid #2C303B", borderRadius: 10, padding: "12px 14px", background: "#191B22", margin: "16px 0", fontSize: 12.5, color: "#8B90A0", lineHeight: 1.6 }}>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap", alignItems: "flex-end" }}>
+        <Field label="Your eBay account">
+          <select value={account.plan} onChange={(e) => onChange(e.target.value === "free" ? { plan: "free", freeFrom: iso(nextMonth) } : { plan: "pro", freeFrom: null })} style={{ fontSize: 13, padding: "7px 10px" }}>
+            <option value="pro">Pro plan or Store (up to 13.4% + 30c)</option>
+            <option value="free">No plan: free selling (0%)</option>
+          </select>
+        </Field>
+        {free && (
+          <Field label="Free selling started">
+            <input type="date" value={account.freeFrom || ""} onChange={(e) => onChange({ ...account, freeFrom: e.target.value || null })} style={{ fontSize: 13, padding: "6px 10px" }} />
+          </Field>
+        )}
+      </div>
+      <div style={{ marginTop: 6 }}>
+        {free
+          ? "eBay takes no selling fee on cards delivered in Australia (3% overseas). Sales before the start date keep the old fee. Cards in the US vault still have fees."
+          : "Selling A$25,000 or less a year? Without a plan, eBay takes no selling fee on cards delivered in Australia. Switch this once your plan has ended."}
+      </div>
+    </div>
+  );
+}
+
 function SalesRow({ item, onClick }) {
   const isListed = item.status === "Listed";
   const statusColor = isListed ? "#2FA89A" : "#4E8B6B";
   const priceValue = isListed ? Number(item.listedPrice) || 0 : Number(item.actualSellPrice) || 0;
   const hasActualFees = item.actualFeesPaid != null && item.actualFeesPaid !== "";
-  const suggestedFee = estimateSellingFee(item.sellingMethod, priceValue);
-  const feeUsed = hasActualFees ? Number(item.actualFeesPaid) : suggestedFee != null ? suggestedFee : priceValue * item.feesPct;
+  const suggestedFee = estimateSellingFee(item.sellingMethod, priceValue, isListed ? undefined : item.dateSold || null);
+  const feeUsed = hasActualFees ? Number(item.actualFeesPaid) : suggestedFee != null ? suggestedFee : priceValue * sellingFeePct(item);
   const profit = isListed
     ? item.listedPrice
       ? priceValue - feeUsed - (Number(item.consignmentShipping) || 0) - item.totalCost
@@ -60,9 +90,9 @@ function SalesDetailModal({ item, onClose, onUpdate, onDelete }) {
   const [playerTitle, setPlayerTitle] = useState(item.player || "");
   const [cardDesc, setCardDesc] = useState(item.card || "");
 
-  const suggestedFee = estimateSellingFee(item.sellingMethod, isListed ? item.listedPrice : item.actualSellPrice);
+  const suggestedFee = estimateSellingFee(item.sellingMethod, isListed ? item.listedPrice : item.actualSellPrice, isListed ? undefined : item.dateSold || null);
   const hasActualFees = item.actualFeesPaid != null && item.actualFeesPaid !== "";
-  const listedFeeEstimate = hasActualFees ? Number(item.actualFeesPaid) : suggestedFee != null ? suggestedFee : item.listedPrice ? item.listedPrice * item.feesPct : null;
+  const listedFeeEstimate = hasActualFees ? Number(item.actualFeesPaid) : suggestedFee != null ? suggestedFee : item.listedPrice ? item.listedPrice * sellingFeePct(item) : null;
   const listedProfit = item.listedPrice
     ? item.listedPrice - (listedFeeEstimate ?? 0) - (Number(item.consignmentShipping) || 0) - item.totalCost
     : null;
@@ -367,7 +397,7 @@ function SalesPerformance({ items }) {
       const key = groupBy === "platform" ? i.sellingMethod || "Not set" : i.sport || "Other";
       const g = (groups[key] = groups[key] || { key, count: 0, revenue: 0, fees: 0, cost: 0, profit: 0, days: [], estimatedFees: 0 });
       const price = Number(i.actualSellPrice);
-      const fee = saleFeesUsed(i, i.feesPct);
+      const fee = saleFeesUsed(i, sellingFeePct(i));
       g.count += qty;
       g.revenue += price * qty;
       g.fees += fee.amount * qty;
@@ -470,7 +500,7 @@ function listingCheck(c) {
   const totalDays = daysSince(c.dateListed);
   if (totalDays == null) return { card: c, stage: "noDate", priority: 1, color: "#8B90A0", text: "No listing date saved — enter when you listed it." };
   const stepDays = daysSince(c.lastListingActionAt) ?? totalDays;
-  const fees = c.feesPct || 0.13;
+  const fees = sellingFeePct(c);
   const tier = heldTier(c);
   const breakEven = tier && tier.breakEven != null ? tier.breakEven : c.totalCost / (1 - fees);
   const price = Number(c.listedPrice) || null;
@@ -494,7 +524,8 @@ function listingCheck(c) {
       ? `consign it to PC Sportscards from the vault — their fee is higher under US$50, but ${c.sport} cards sell far better to US buyers than in Australia`
       : "move it to PC Sportscards' eBay consignment through ShipMyCards";
   const atFloor = price != null && price <= breakEven * 1.02;
-  const base = { card: c, totalDays, stepDays, price, value, breakEven, compsAge, ebay, consigned, relistHow, smcMarketplace, smcNext, falling };
+  const noCost = !(Number(c.totalCost) > 0);
+  const base = { card: c, noCost, totalDays, stepDays, price, value, breakEven, compsAge, ebay, consigned, relistHow, smcMarketplace, smcNext, falling };
   const viaSmc = consigned ? " (ask ShipMyCards to change the price)" : "";
   const step = (stage, priority, color, text, suggested) => ({ ...base, stage, priority, color, text, suggested: suggested != null && suggested < price ? suggested : null });
 
@@ -512,7 +543,8 @@ function listingCheck(c) {
   if (hasComps && price > value * (1 + LISTING_OVERPRICED_PCT) && !atFloor) {
     const target = Math.max(nice(value), floorPrice);
     const pct = Math.round((price / value - 1) * 100);
-    return step("over", 2, "#B4472E", `Listed ${pct}% above comps (${fm(value)}). Lower it to ${fm(target)}${floorPrice > nice(value) ? " — your break-even, the lowest to go" : ""}${viaSmc}.`, target);
+    // Rounded to a price you'd list at, it's already there.
+    if (target < price) return step("over", 2, "#B4472E", `Listed ${pct}% above comps (${fm(value)}). Lower it to ${fm(target)}${floorPrice > nice(value) ? " — your break-even, the lowest to go" : ""}${viaSmc}.`, target);
   }
 
   if (atFloor) {
@@ -533,6 +565,12 @@ function listingCheck(c) {
     const target = Math.max(nice(price * (1 - LISTING_NO_COMPS_CUT_PCT)), floorPrice);
     const pct = Math.round((1 - target / price) * 100);
     const floorNote = target === floorPrice ? " — that's your break-even, the lowest to go" : "";
+    // Already as low as it sensibly goes (a $2 card, say): there's no smaller price to suggest.
+    if (target >= price) {
+      return stepDays >= LISTING_STEPS.cut
+        ? step("relist", 4, "#5C7A99", `Up ${stepDays} days and already about as cheap as it's worth listing — ${relistHow}, or add it to a lot.`)
+        : step("watch", 5, "#4E8B6B", "Already about as cheap as it's worth listing. If it doesn't sell, add it to a lot.");
+    }
     if (stepDays >= LISTING_STEPS.relist) {
       return step("relist", 4, "#5C7A99", `Up ${stepDays} days since the last change — ${relistHow}, or drop it ${pct}% to ${fm(target)}${floorNote}.`, target);
     }
@@ -545,8 +583,9 @@ function listingCheck(c) {
   if (stepDays >= LISTING_STEPS.relist) {
     return step("relist", 4, "#5C7A99", `Up ${stepDays} days at a fair price — ${relistHow}.${ebay ? " New listings get more search visibility." : ""}`);
   }
-  if (stepDays >= LISTING_STEPS.cut) {
-    const target = Math.max(nice(price * (1 - LISTING_CUT_PCT)), floorPrice);
+  const nextCut = Math.max(nice(price * (1 - LISTING_CUT_PCT)), floorPrice);
+  if (stepDays >= LISTING_STEPS.cut && nextCut < price) {
+    const target = nextCut;
     return step("cut", 3, "#C9A227", `Priced near comps (${fm(value)}) but no sale in ${stepDays} days — lower to ${fm(target)}${ebay ? ", or send watchers an offer at that price" : viaSmc}.`, target);
   }
   return step("watch", 5, "#4E8B6B", `Priced at market (comps ${fm(value)}). Give it until day ${LISTING_STEPS.cut}${ebay ? " — if it has watchers, send them an offer" : ""}.`);
@@ -620,7 +659,8 @@ function ListingCheckRow({ check, onUpdate, onPlan }) {
         <div style={{ fontSize: 11.5, color: "#8B90A0", marginTop: 2 }}>
           {check.price != null ? `Listed ${money(check.price)}` : "No list price"}
           {check.value != null && ` · comps ${money(check.value)}`}
-          {check.breakEven != null && <> · break-even <span style={{ color: belowFloor ? "#B4472E" : undefined }}>{money(check.breakEven)}</span></>}
+          {check.noCost && " · no cost saved"}
+          {check.breakEven != null && !check.noCost && <> · break-even <span style={{ color: belowFloor ? "#B4472E" : undefined }}>{money(check.breakEven)}</span></>}
           {cutSummary && ` · ${cutSummary}`}
           {check.stepDays !== check.totalDays && ` · ${check.stepDays}d since last change`}
         </div>
@@ -727,19 +767,19 @@ function auctionPlan(check) {
   const { fm, nice } = listingMoney(c);
   if (check.value == null || check.hasComps === false) {
     // No comps (base cards, lots): no telling where it'd finish, so just protect break-even.
-    const floor = check.breakEven != null ? fm(nice(check.breakEven)) : null;
+    const floor = check.breakEven != null && !check.noCost ? fm(nice(check.breakEven)) : null;
     if (pcs) return { risky: true, note: "PC Sportscards' auctions start at 99c with no reserve — without comps there's no telling where it'd finish, so fixed price is safer." };
     return {
       note: floor
         ? `Start the bidding at your break-even (${floor}) so it can't sell at a loss — 7 days, ending ${c.sport === "AFL" ? "Sunday evening, Australian time" : "Sunday evening US time (Monday morning in Australia)"}.`
-        : "Start the bidding at the least you'd take — 7 days, ending Sunday evening.",
+        : `${check.noCost ? "No cost is saved for this one, so there's no break-even to protect. " : ""}Start the bidding at the least you'd take, and enough to cover postage if you're paying it. 7 days, ending Sunday evening.`,
     };
   }
   const cost = Number(c.totalCost) || 0;
   const method = pcs ? c.sellingMethod : "eBay";
-  const keepAt = (price) => price - (estimateSellingFee(method, price) ?? price * (c.feesPct || 0.13)) - cost;
+  const keepAt = (price) => price - (estimateSellingFee(method, price) ?? price * (sellingFeePct(c))) - cost;
   const low = check.value * 0.85; // auctions often finish a little under average sold prices
-  const floor = check.breakEven != null ? nice(check.breakEven) : null;
+  const floor = check.breakEven != null && !check.noCost ? nice(check.breakEven) : null;
   const risky = floor != null && floor > low;
   // AFL buyers are mostly in Australia; everything else sells to US buyers on eBay.com.
   const ending = c.sport === "AFL" ? "Sunday evening, Australian time" : "Sunday evening US time (Monday morning in Australia)";
@@ -762,6 +802,8 @@ function auctionPlan(check) {
     risky,
     note: risky
       ? `Comps suggest it'd finish under break-even. Starting at ${fm(start)} protects you, but it may not get a bid — holding for the sell window could be better.`
+      : floor == null
+      ? `No cost is saved, so this starts a little under recent sales instead. 7 days, ending ${ending}, when most buyers are online.`
       : `Start the bidding at your break-even so it can't sell at a loss. 7 days, ending ${ending}, when most buyers are online.`,
   };
 }
@@ -844,7 +886,7 @@ function ListingPlanModal({ card, onUpdate, onEdit, onClose }) {
   const actions = c.listingActions || [];
   // What you'd keep if it sold at today's price.
   const methodFee = check.price != null && c.sellingMethod ? estimateSellingFee(c.sellingMethod, check.price) : null;
-  const fee = check.price == null ? null : methodFee != null ? methodFee : check.price * (c.feesPct || 0.13);
+  const fee = check.price == null ? null : methodFee != null ? methodFee : check.price * (sellingFeePct(c));
   const profitNow = check.price != null && fee != null ? check.price - fee - (Number(c.totalCost) || 0) : null;
   const season = typeof seasonalSellCheck === "function" ? seasonalSellCheck(c.sport) : null;
   const cardName = [c.year, c.card, c.cardNum ? `#${String(c.cardNum).replace(/^#/, "")}` : null].filter(Boolean).join(" ");
@@ -882,7 +924,7 @@ function ListingPlanModal({ card, onUpdate, onEdit, onClose }) {
             {[
               ["Listed at", both(check.price)],
               ["Comps", check.value != null ? `${both(check.value)}${check.compsAge != null ? ` · ${check.compsAge}d old` : ""}` : "none saved"],
-              ["Break-even", both(check.breakEven)],
+              ["Break-even", check.noCost ? "No cost saved" : both(check.breakEven)],
               ["Profit if it sells now", profitNow == null ? "—" : `${profitNow >= 0 ? "+" : ""}${fmtMoney(profitNow)}`],
             ].map(([k, v]) => (
               <div key={k} style={{ ...box, padding: "8px 10px" }}>

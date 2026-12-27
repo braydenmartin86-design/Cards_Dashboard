@@ -1920,7 +1920,7 @@ function MonthlyPriceCheck({ cards, setCards }) {
       {open && (
         <div style={{ marginTop: 10 }}>
           <div style={{ fontSize: 11.5, color: "#6B7180", marginBottom: 8, lineHeight: 1.6 }}>
-            Open each card in Market Movers (set its currency to AUD), type today's value for the grade you hold, and press Enter. Cards with a saved link are at the top. Same price as before? Type it anyway — it marks the card checked.
+            These cards have no price from your last Hobby Card Index import. Look up what each one sold for, type it in A$ for the grade you hold, and press Enter. Same price as before? Type it anyway — it marks the card checked.
           </div>
           {due.map((c) => {
             const key = ownTierKey(c);
