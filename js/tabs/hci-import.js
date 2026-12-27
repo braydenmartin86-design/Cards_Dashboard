@@ -52,7 +52,7 @@ function parseHciExport(text) {
       year: (r.Year || "").slice(0, 4),
       cardId: r["Card ID"] || "",
       name: name || [r.Year, r.Brand, r.Set, r.Player].filter(Boolean).join(" "),
-      marked: /price check/i.test(`${r.Tags || ""} ${r.Notes || ""}`),
+      marked: /price check/i.test([r.Tags, r.Notes, r.Folder, r.Collection, r.Binder, r.Portfolio, r["Folder Name"], r["Collection Name"]].filter(Boolean).join(" ")),
       brand: r.Brand || "",
       category: r.Category || "",
       printRun: Number((String(r["Serial #"] || "").match(/(\d+)\s*$/) || [])[1]) || null,
@@ -78,13 +78,22 @@ const PSA_CHECK_SLOTS = { "psa 9": "psa9", "psa 10": "psa10" };
 // Unmarked rows count too when they cost nothing, share a Card ID with a raw row and aren't a slab
 // you have in the app (`items`), in case Hobby Card Index drops the note.
 function splitPsaChecks(rows, items, rate) {
-  const rawIds = new Set(rows.filter((r) => r.grade === "raw" && r.cardId).map((r) => r.cardId));
+  const inFile = new Set(rows.filter((r) => r.grade === "raw" && r.cardId).map((r) => r.cardId.toLowerCase()));
+  // Raw cards an earlier import linked, so a folder exported by itself works too.
+  const inApp = new Set(items.map((i) => String(i.card.hciKey || "")).filter((k) => k.endsWith("|raw")).map((k) => k.slice(0, -4)));
+  const rawIds = { has: (id) => Boolean(id) && (inFile.has(id.toLowerCase()) || inApp.has(id.toLowerCase())) };
   const isCheck = (r) =>
     Boolean(PSA_CHECK_SLOTS[r.grade]) &&
     (r.marked || (!(r.costUsd > 0) && rawIds.has(r.cardId) && !items.some((i) => (hciScore(r, i, rate) || 0) >= HCI_SURE)));
   const checks = rows.filter(isCheck);
+  // Stand-in raw rows for cards that only have PSA entries in this file.
+  const standIns = [];
+  checks.forEach((r) => {
+    const id = r.cardId.toLowerCase();
+    if (!inFile.has(id) && inApp.has(id) && !standIns.some((s) => s.cardId === r.cardId)) standIns.push({ ...r, grade: "raw", key: `${id}|raw`, valueUsd: null, costUsd: null, pricesOnly: true });
+  });
   return {
-    main: rows.filter((r) => !checks.includes(r)),
+    main: [...rows.filter((r) => !checks.includes(r)), ...standIns],
     checks: checks.filter((r) => rawIds.has(r.cardId)),
     // Linked to a different card than the raw one, so its price can't be trusted for it.
     lost: checks.filter((r) => !rawIds.has(r.cardId)),
@@ -417,6 +426,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
       }
       const m = picked[row.index] ? { row, item: items.find((i) => i.id === picked[row.index]) || null, score: 0, sure: true, byHand: true } : byIndex.get(row.index);
       const plan = hciPlan(m, rate);
+      if (row.pricesOnly && m.item) plan.note = "";
       if (!m.item) {
         const was = sold.find((s) => (hciScore(row, s, rate) || 0) >= HCI_SURE);
         plan.note = was ? "Looks like a card you've already sold" : maybeCheck(row) ? "Own this slab? Add it as a new card. If it's only there for its price, set its cost to $0 in Hobby Card Index and link it to the same card as your raw one." : "Not in CardFlip EV yet. Add it, or choose the card it belongs to.";
@@ -426,12 +436,12 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
         const yours = priceIsYours(m.item.card, slot);
         return { slot, field: slot, label: r.grade.toUpperCase(), aud: r.valueUsd == null ? null : Math.round(r.valueUsd * rate * 100) / 100, old: m.item.card[PRICE_SLOT_FIELDS[slot]], yours, ticked: Boolean(m.sure && !yours) };
       }) : [];
-      return { ...m, plan, psa, fixes: m.item ? hciDetailFixes(row, m.item.card, m.sure) : [] };
+      return { ...m, plan, psa, fixes: m.item && !row.pricesOnly ? hciDetailFixes(row, m.item.card, m.sure) : [] };
     });
     // Raw cards missing a PSA 9 or PSA 10 entry, the likeliest to be worth grading first.
     const have = new Set(checks.map((r) => `${r.cardId}|${r.grade}`));
     const missing = lines
-      .filter((l) => l.item && l.sure && l.item.card.status === "Raw" && l.row.grade === "raw" && l.row.cardId && Object.keys(PSA_CHECK_SLOTS).some((g) => !have.has(`${l.row.cardId}|${g}`)))
+      .filter((l) => l.item && l.sure && !l.row.pricesOnly && l.item.card.status === "Raw" && l.row.grade === "raw" && l.row.cardId && Object.keys(PSA_CHECK_SLOTS).some((g) => !have.has(`${l.row.cardId}|${g}`)))
       .map((l) => {
         const c = l.plan.aud != null ? applyHciPrice(l.item.card, l, l.plan, file.date) : l.item.card;
         return { row: l.row, order: psaCheckOrder(c, psa10Needed(c, l.item.src === "pokemon" ? computePokemonCard : computeCard)) };
@@ -513,7 +523,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
 
   const box = { marginTop: 16, border: "1px solid #2C303B", borderRadius: 10, padding: "12px 14px", background: "#191B22" };
   const ready = result ? result.lines.filter((l) => canImport(l) && isTicked(l)) : [];
-  const review = result ? result.lines.filter((l) => l.plan.status !== "ok" || l.plan.note) : [];
+  const review = result ? result.lines.filter((l) => !l.row.pricesOnly && (l.plan.status !== "ok" || l.plan.note)) : [];
   const withFixes = result ? result.lines.filter((l) => l.fixes.length) : [];
   const newCount = result ? result.lines.filter((l) => l.isNew).length : 0;
   const fixCount = withFixes.reduce((n, l) => n + fixesFor(l).length, 0);
@@ -634,7 +644,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
               These PSA price checks are linked to a different card than your raw one, so they were skipped: {result.lost.map((r) => `${r.player} ${r.grade.toUpperCase()}`).join(", ")}. Fix the card they're linked to in Hobby Card Index.
             </div>
           )}
-          {result.unused.length > 0 && (
+          {result.unused.length > 0 && result.lines.some((l) => !l.row.pricesOnly) && (
             <div style={{ fontSize: 12, color: "#8B90A0", marginTop: 8, lineHeight: 1.6 }}>
               In CardFlip EV but not in this export: {result.unused.map((i) => i.card.player).join(", ")}.
             </div>
