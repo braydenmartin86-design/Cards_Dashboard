@@ -54,10 +54,13 @@ const GRADING_PRICE_LIST = [
   { company: "QLD store", grader: "CGA", tier: "Standard", price: 24.95, maxAud: Infinity, days: 52, time: "25–50 business days", returnIncluded: false, pokemonOnly: true },
   { company: "QLD store", grader: "CGA", tier: "Collector Bulk", price: 19.95, maxAud: Infinity, days: 52, time: "25–50 business days", returnIncluded: false, pokemonOnly: true, minCards: 20 },
   // PSA through ShipMyCards (US) — only for cards already in the SMC vault: no postage either way,
-  // and the slab comes back to the vault ready to sell from there. US$26 per card was the user's
-  // last fee (Oct 2026). The higher tier is an estimate — check SMC's current PSA pricing.
-  { company: "ShipMyCards", grader: "PSA", tier: "Value", priceUsd: 26, maxUsd: 499, days: 100, time: "~2–4 months (PSA US)", returnIncluded: true, vaultOnly: true },
-  { company: "ShipMyCards", grader: "PSA", tier: "Regular (estimate)", priceUsd: 75, maxUsd: 1499, days: 75, time: "~2–3 months (PSA US)", returnIncluded: true, vaultOnly: true, estimate: true },
+  // and the slab comes back to the vault ready to sell from there. Prices and limits are from the
+  // option list on SMC's grading form (user's screenshot, 29 Dec 2026). Times are PSA's rough guides.
+  { company: "ShipMyCards", grader: "PSA", tier: "Value", priceUsd: 45, maxUsd: 499, days: 140, time: "~4–5 months", returnIncluded: true, vaultOnly: true },
+  { company: "ShipMyCards", grader: "PSA", tier: "Standard", priceUsd: 70, maxUsd: 999, days: 135, time: "~3–5 months", returnIncluded: true, vaultOnly: true },
+  { company: "ShipMyCards", grader: "PSA", tier: "Priority", priceUsd: 95, maxUsd: 1499, days: 110, time: "~3–4 months", returnIncluded: true, vaultOnly: true },
+  { company: "ShipMyCards", grader: "PSA", tier: "Express", priceUsd: 225, maxUsd: 2499, days: 42, time: "~1–2 months", returnIncluded: true, vaultOnly: true },
+  { company: "ShipMyCards", grader: "PSA", tier: "Super Express", priceUsd: 385, maxUsd: 4999, days: 21, time: "~2–4 weeks", returnIncluded: true, vaultOnly: true },
   // TCG Grading (Sydney) — Pokémon only; a local slab sells for far less than PSA.
   { company: "TCG Grading", grader: "TCG", tier: "Routine", price: 16, maxAud: Infinity, days: 60, time: "not stated", returnIncluded: false, pokemonOnly: true },
   { company: "TCG Grading", grader: "TCG", tier: "6-card package", price: 95 / 6, maxAud: Infinity, days: 60, time: "not stated", returnIncluded: false, pokemonOnly: true, minCards: 6 },
@@ -179,11 +182,21 @@ function gradingCost(service, declaredValue = 0) {
   }
   if (service === "PSA via ShipMyCards") {
     const opt = gradingOptionsFor(declaredValue, null, { graders: ["PSA"], location: VAULT })[0];
-    // Above the tiers on record, assume PSA's ~US$150 express-level pricing until SMC's is checked.
-    return Math.round((opt ? opt.total : 150 * currentUsdToAudRate()) * 100) / 100;
+    // Over US$4,999 needs PSA's Walkthrough and SMC's approval first. US$600 is a rough guess.
+    return Math.round((opt ? opt.total : 600 * currentUsdToAudRate()) * 100) / 100;
   }
 
   return 0;
+}
+// The fee to assume when none is saved. Cards ShipMyCards already had graded before its prices went up
+// keep the US$26 they were charged; everything else uses today's list.
+const SMC_NEW_PRICES_FROM = "2026-12-29";
+function autoGradingCostFor(c, declaredValue) {
+  const service = effectiveGradingService(c);
+  if (service === "PSA via ShipMyCards" && c.grade && !(c.gradingSentDate >= SMC_NEW_PRICES_FROM) && audToUsd(declaredValue) <= 499) {
+    return Math.round(26 * currentUsdToAudRate() * 100) / 100;
+  }
+  return gradingCost(service, declaredValue);
 }
 // Rough expected turnaround in days, used only for the Grading Tracker progress bar. PSA via
 // Australia has real published tiers by declared value; ShipMyCards (US) and SGC don't have a
@@ -695,7 +708,7 @@ function computeCard(c) {
   const netPsa10Sell = psa10 * resale * (1 - fees);
 
   const declaredValue = Math.max(psa9, psa10, raw);
-  const autoGradingCost = gradingCost(effectiveGradingService(c), declaredValue) || 0;
+  const autoGradingCost = autoGradingCostFor(c, declaredValue) || 0;
 
   const isSelfGraded = SELF_GRADED_SERVICES.includes(effectiveGradingService(c));
 
@@ -880,7 +893,7 @@ function computePokemonCard(c) {
   const netPsa10Sell = psa10 * resale * (1 - fees);
 
   const declaredValue = Math.max(psa9, psa10, raw);
-  const autoGradingCost = gradingCost(effectiveGradingService(c), declaredValue) || 0;
+  const autoGradingCost = autoGradingCostFor(c, declaredValue) || 0;
 
   const isSelfGraded = SELF_GRADED_SERVICES.includes(effectiveGradingService(c));
 
