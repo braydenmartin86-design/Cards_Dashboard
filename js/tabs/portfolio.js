@@ -2048,7 +2048,7 @@ function GradingChoicesPanel({ card, computed, onUpdate }) {
     <div style={box}>
       <div style={{ fontSize: 11, color: "#8B90A0", textTransform: "uppercase", marginBottom: 4 }}>Best way to grade it ({card.location === "ShipMyCards Vault" ? "from the ShipMyCards vault" : "from Australia"})</div>
       {!best ? (
-        <div style={{ fontSize: 12.5, color: "#8B90A0" }}>{card.location === "ShipMyCards Vault" ? "No ShipMyCards PSA tier on record covers this card's value — check SMC's current PSA pricing." : "No Australian service in the price list covers this card's value."}</div>
+        <div style={{ fontSize: 12.5, color: "#8B90A0" }}>{card.location === "ShipMyCards Vault" ? "Over US$4,999 needs PSA's Walkthrough service. Ask ShipMyCards first." : "No Australian service in the price list covers this card's value."}</div>
       ) : worth ? (
         <div style={{ fontSize: 13, color: "#EDEAE1", lineHeight: 1.5 }}>
           <b style={{ color: "#B9A3F0" }}>💎 {label(best)}</b> — {fmtMoney(best.total)} all in, back in {best.time}. Expected about <b style={{ color: "#4E8B6B" }}>+{fmtMoney(best.gain)}</b> more than selling raw now ({fmtMoney(sellRaw)}).
@@ -2267,6 +2267,7 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
         )}
 
         <GradingOutlook card={card} computed={computed} onUpdate={onUpdate} />
+        <SmcGradingForm key={`smc-${card.id}`} card={card} onUpdate={onUpdate} />
 
         <SearchCopyBlock card={card} />
         {/* Cards added on the Pokémon tab can still carry the form's default sport, which would

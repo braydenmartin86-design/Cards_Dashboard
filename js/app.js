@@ -721,14 +721,14 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
 
         // Status changes made in the card's details go through the same bookkeeping as everywhere
         // else (sale/listing dates, grading fee, expected vs actual grade).
-        const handleUpdate = (updatedCard) => {
+        const handleUpdate = (updatedCard, { keepOpen = false } = {}) => {
           const apply = (prev) => prev.map((c) => (c.id === updatedCard.id ? applyStatusTransitions(c, updatedCard) : c));
           if (isPokemon || pokemonCards.some((c) => c.id === updatedCard.id)) {
             setPokemonCards(apply);
           } else {
             setCards(apply);
           }
-          setSelected(null);
+          if (!keepOpen) setSelected(null);
         };
 
         const handleDelete = (idToDelete) => {
