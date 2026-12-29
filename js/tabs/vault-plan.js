@@ -20,6 +20,13 @@ const VAULT_CHECK_PSA_FROM = 60; // raw value (A$) worth a PSA price check befor
 const homeNet = (card, value) => value * (sellsBestInUS(card) ? HOME_SALE_SHARE_US_SPORT : HOME_SALE_SHARE);
 const canConsign = (card, value) => Boolean(card.grade) && value != null && audToUsd(value) >= CONSIGN_MIN_USD;
 
+// Why ShipMyCards' partners won't take a card, in a few words.
+function consignBlock(card, value) {
+  const usd = audToUsd(value);
+  const low = usd < CONSIGN_MIN_USD ? `only about US$${Math.min(Math.round(usd), CONSIGN_MIN_USD - 1)}` : null;
+  return [card.grade ? null : "raw", low].filter(Boolean).join(", ");
+}
+
 // Where one vault card should be sold: "consign" (from the US) or "home".
 function vaultRoute(card, value) {
   if (!canConsign(card, value)) return { route: "home", gain: homeNet(card, value || 0), stuck: true };
@@ -85,7 +92,7 @@ function VaultPlan({ cards, pokemonCards, postage, onPostage }) {
   };
   const listedNote = (c) => (c.status === "Listed" ? " · still listed, so leave it up until you ask for the box" : "");
   const groups = [
-    ["📦 Ship home", "#5C7A99", plan.home, (x) => `${x.stuck ? "can't be consigned" : `about ${fmtMoney(x.gain)} better sold here than consigned`}${listedNote(x.c)}`],
+    ["📦 Ship home", "#5C7A99", plan.home, (x) => `${x.stuck ? `can't be consigned: ${consignBlock(x.c, x.value / (Number(x.c.quantity) || 1))}` : `about ${fmtMoney(x.gain)} better sold here than consigned`}${listedNote(x.c)}`],
     ["🇺🇸 Consign from the US", "#4E8B6B", plan.consign, (x) => [`you'd get about ${fmtMoney(x.us)} after fees`, season(x.c)].filter(Boolean).join(" · ")],
     ["💎 Grade from the vault first", "#8B6FD6", plan.grade, (x) => (x.c.gradeCall === "YES" ? "worth grading" : "worth grading, but high risk")],
     ["🔎 Decide first", "#C9A227", plan.decide, (x) => x.why],
@@ -112,6 +119,7 @@ function VaultPlan({ cards, pokemonCards, postage, onPostage }) {
       {groups.map(([title, color, list, note]) => (
         <div key={title} style={{ marginTop: 10 }}>
           <div style={{ fontSize: 12.5, fontWeight: 700, color }}>{title} ({list.length})</div>
+          {list.some((x) => x.stuck) && <div style={{ fontSize: 11.5, color: "#8B90A0", margin: "2px 0 4px" }}>Consignment only takes graded cards worth US${CONSIGN_MIN_USD} or more. The others can go on the ShipMyCards Trade Platform while they wait for a box.</div>}
           {list.map((x) => (
             <div key={x.c.id} style={{ display: "flex", justifyContent: "space-between", gap: 10, padding: "5px 0", borderTop: "1px solid #24272F", fontSize: 12.5 }}>
               <span style={{ minWidth: 0 }}>
