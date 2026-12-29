@@ -15,15 +15,6 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
     return { invested, potentialRaw, realised, overallROI, activeCount: active.length };
   }, [allEnriched]);
 
-  const actionItems = useMemo(
-    () =>
-      allEnriched
-        .filter((c) => ["Sell Raw First", "Grade First", "Sell PSA 9", "Sell PSA 10"].includes(c.sellDecision))
-        .sort((a, b) => a.sellPriority - b.sellPriority || b.totalCost - a.totalCost)
-        .slice(0, 5),
-    [allEnriched]
-  );
-
   const buyComputed = useMemo(() => buyList.map(computeBuy), [buyList]);
   const readyToBuy = buyComputed.filter((t) => t.decision === "BUY" && t.biddingStatus === "Watching");
   const bidsPlaced = buyComputed.filter((t) => t.biddingStatus === "Bid Placed");
@@ -63,29 +54,13 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
 
 
 
-      <ListingAlerts allEnriched={allEnriched} setTab={setTab} />
+      <NextSteps cards={cards} pokemonCards={pokemonCards} setTab={setTab} />
 
       <PriceMoves cards={cards} pokemonCards={pokemonCards} setTab={setTab} />
 
       <AgingStock cards={cards} pokemonCards={pokemonCards} setTab={setTab} />
 
-      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-        <DashCard title="⚡ Needs your attention" onViewAll={() => setTab("portfolio")} count={actionItems.length}>
-          {actionItems.length === 0 ? (
-            <EmptyRow text="Nothing flagged to sell or grade right now." />
-          ) : (
-            actionItems.map((c) => {
-              const style = SELL_DECISION_STYLE[c.sellDecision] || SELL_DECISION_STYLE[""];
-              return (
-                <DashRow key={c.id} onClick={() => setTab(c.sport === "Pokémon" ? "pokemon" : "portfolio")}>
-                  <span style={{ fontWeight: 600 }}>{c.player}</span>
-                  <span className="mono" style={{ fontSize: 10.5, padding: "2px 8px", borderRadius: 999, background: `${style.color}22`, color: style.color }}>{sellDecisionLabel(c, c.sellDecision)}</span>
-                </DashRow>
-              );
-            })
-          )}
-        </DashCard>
-
+      <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 16, marginBottom: 16 }}>
         <DashCard title="🎯 Ready to buy" onViewAll={() => setTab("buy")} count={readyToBuy.length}>
           {readyToBuy.length === 0 ? (
             <EmptyRow text="No pending BUY calls in your watch list." />
@@ -353,35 +328,6 @@ function PriceMoves({ cards, pokemonCards, setTab }) {
           })
         )}
       </DashCard>
-    </div>
-  );
-}
-
-// Only shows when a listing needs something done; the full check-up lives on My Sales.
-function ListingAlerts({ allEnriched, setTab }) {
-  const due = useMemo(() => listingsNeedingAction(allEnriched), [allEnriched]);
-  if (!due.length) return null;
-  return (
-    <div style={{ border: "1px solid #C9A22755", background: "#C9A2270F", borderRadius: 10, padding: "12px 16px", marginBottom: 16 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
-        <div className="oswald" style={{ fontSize: 14, fontWeight: 600, color: "#C9A227" }}>
-          🏷️ {due.length} listing{due.length === 1 ? " needs" : "s need"} action
-        </div>
-        <button className="btnSecondary" style={{ fontSize: 11, padding: "4px 10px" }} onClick={() => setTab("sales")}>
-          Open My Sales
-        </button>
-      </div>
-      <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 6 }}>
-        {due.slice(0, 4).map((k) => (
-          <div key={k.card.id} style={{ fontSize: 12, cursor: "pointer" }} onClick={() => setTab("sales")}>
-            <span style={{ fontWeight: 600 }}>{k.card.player}</span>
-            {k.totalDays != null && <ListingDaysBox days={k.totalDays} />}
-            <span style={{ color: k.color, marginLeft: 8 }}>{k.text}</span>
-            {["relist", "stop"].includes(k.stage) && <AuctionTip plan={auctionPlan(k)} compact />}
-          </div>
-        ))}
-        {due.length > 4 && <div style={{ fontSize: 11, color: "#8B90A0" }}>+ {due.length - 4} more on My Sales</div>}
-      </div>
     </div>
   );
 }
