@@ -1354,17 +1354,16 @@ const SELL_OR_WAIT_STYLE = {
 };
 
 // Which route to actually sell through, using the same rules as the Selling Playbook. Cards in
-// the ShipMyCards vault are sold from there (never shipped home first) using SMC's own consignment
-// partner PC Sportscards (eBay consignment) for anything US$50+, graded or raw. Fanatics Collect's
+// the ShipMyCards vault are sold from there using SMC's own consignment
+// partner PC Sportscards (eBay consignment) for graded cards US$50+; everything else follows vaultRoute. Fanatics Collect's
 // auction looks cheaper (1% + US$3) but buyers pay a ~20% premium on top, so hammer prices land
 // about 17% under eBay comps — e.g. a US$100 slab nets ~US$79 at Fanatics vs ~US$85 through PC
 // Sportscards. SMC's own Marketplace has very few buyers (about 24 listings when checked in
 // Oct 2026), so it's only worth a short try for cards under US$50. Cards in hand = self-list.
 const SMC_MARKETPLACE_TRY_DAYS = 7;
 
-// Sports whose buyers are mostly in the US, so their cards are hard to sell in Australia: cheap
-// ones stay in the vault and get consigned there rather than shipped home. Storage is close to free
-// (first 180 days included, then ~10% of the US$1 intake fee per 90 days), so holding costs nothing.
+// Sports whose buyers are mostly in the US, so their cards sell for less in Australia. Storage in the
+// vault is close to free (180 days included, then 10% of the intake fee per 90 days).
 const US_MARKET_SPORTS = ["NFL", "MLB", "WNBA"];
 const sellsBestInUS = (card) => US_MARKET_SPORTS.includes(card && card.sport);
 
@@ -1372,24 +1371,17 @@ function suggestedSellingMethod(card, listing) {
   if (!listing) return null;
   const value = listing.listPrice;
   const usd = audToUsd(value);
-  const isGraded = card.status === "Graded" || Boolean(card.grade);
 
   if (card.location === "ShipMyCards Vault") {
-    if (usd < 50 && sellsBestInUS(card)) {
+    if (!canConsign(card, value) || vaultRoute(card, value).route === "home") {
       return {
         method: "ShipMyCards Marketplace",
-        why: `Give the ShipMyCards Marketplace (1%) about a week, then consign it to PC Sportscards from the vault. Under US$50 their fee is higher (~18% + US$1), but ${card.sport} cards sell far better to US buyers than in Australia, so it's usually still better than shipping it home. Storage while it waits is close to free.`,
-      };
-    }
-    if (usd < 50) {
-      return {
-        method: "ShipMyCards Marketplace",
-        why: `Under US$50, PC Sportscards' eBay consignment takes ~18% + US$1 — a big bite on a cheap card. Give the ShipMyCards Marketplace (1%) about a week — it has very few buyers, so don't wait longer. Then save cheap cards up and bring them home in one shipment to sell as a team lot.`,
+        why: `${canConsign(card, value) ? "You'd likely keep more selling this one from home, with no eBay fee, than consigning it." : "ShipMyCards only consigns graded cards worth US$50 or more, so this one can't be consigned."} Give their Trade Platform (1%, US$1 minimum) about a week, then bring it home in your next box. Business Summary shows when a box is worth it.`,
       };
     }
     return {
       method: "SMC → PC Sportscards (eBay)",
-      why: `PC Sportscards' eBay consignment through ShipMyCards — fastest payout and the biggest audience. About ${usd < 1000 ? "14%" : usd < 5000 ? "9%" : "6%"} + US$1 all in. Ask for fixed price with an auto-decline at your break-even, since their auctions start at 99c.${isGraded ? " Usually nets more than Fanatics' auction, where the buyer's ~20% premium pushes bids under eBay prices — Fanatics only wins for very in-demand slabs." : ""}`,
+      why: `PC Sportscards' eBay consignment through ShipMyCards — fastest payout and the biggest audience. About ${usd < 1000 ? "14%" : usd < 5000 ? "9%" : "6%"} + US$1 all in. Ask for fixed price with an auto-decline at your break-even, since their auctions start at 99c.${" Usually nets more than Fanatics' auction, where the buyer's ~20% premium pushes bids under eBay prices — Fanatics only wins for very in-demand slabs."}`,
     };
   }
 

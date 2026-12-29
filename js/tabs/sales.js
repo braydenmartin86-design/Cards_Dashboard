@@ -513,16 +513,10 @@ function listingCheck(c) {
   const consigned = /^SMC → (PC Sportscards|Fanatics)/.test(c.sellingMethod || "");
   const ebay = !consigned && (!c.sellingMethod || /ebay/i.test(c.sellingMethod));
   const relistHow = consigned ? "ask ShipMyCards to relist it (or switch it to auction)" : ebay ? "end it and relist with Sell similar" : "repost or bump it";
-  // The ShipMyCards Marketplace has very few buyers, so it only gets a week. After that: under
-  // US$50 bring it home to sell in a lot; over, consign it to PC Sportscards.
+  // The ShipMyCards Marketplace has very few buyers, so it only gets a week, then the vault plan decides.
   const smcMarketplace = c.sellingMethod === "ShipMyCards Marketplace";
   const priceUsd = price != null ? audToUsd(price) : null;
-  const smcNext =
-    priceUsd != null && priceUsd < 50 && !sellsBestInUS(c)
-      ? "bring it home with your other cheap vault cards in one shipment and sell them as a team lot"
-      : priceUsd != null && priceUsd < 50
-      ? `consign it to PC Sportscards from the vault — their fee is higher under US$50, but ${c.sport} cards sell far better to US buyers than in Australia`
-      : "move it to PC Sportscards' eBay consignment through ShipMyCards";
+  const smcNext = vaultRoute(c, value ?? price).route === "home" ? "bring it home in your next box (Business Summary shows when)" : "move it to PC Sportscards' eBay consignment through ShipMyCards";
   const atFloor = price != null && price <= breakEven * 1.02;
   const noCost = !(Number(c.totalCost) > 0);
   const base = { card: c, noCost, totalDays, stepDays, price, value, breakEven, compsAge, ebay, consigned, relistHow, smcMarketplace, smcNext, falling };
@@ -904,7 +898,7 @@ function ListingPlanModal({ card, onUpdate, onEdit, onClose }) {
             ? "Ask ShipMyCards to move it to PC Sportscards' eBay consignment — eBay has more buyers."
             : "Ask ShipMyCards to pull it back to your vault and hold it, or ship it home to sell in a lot or at a show."
           : c.location === "ShipMyCards Vault"
-          ? "From the vault: PC Sportscards' eBay consignment (US$50+)."
+          ? `${check.smcNext[0].toUpperCase()}${check.smcNext.slice(1)}.`
           : null,
       ].filter(Boolean);
 

@@ -14,7 +14,7 @@ const PRICES_OLD_DAYS = 35;
 const cardName = (c) => [c.player, c.card].filter(Boolean).join(" ");
 const profitText = (n) => (n >= 0 ? `about ${fmtMoney(n)} profit` : `a ${fmtMoney(-n)} loss`);
 
-function nextSteps(cards, pokemonCards) {
+function nextSteps(cards, pokemonCards, postage) {
   const all = [...cards.map((c) => ({ raw: c, c: computeCard(c), compute: computeCard })), ...pokemonCards.map((c) => ({ raw: c, c: computePokemonCard(c), compute: computePokemonCard }))];
   const steps = [];
   const add = (s) => steps.push(s);
@@ -52,7 +52,7 @@ function nextSteps(cards, pokemonCards) {
   const small = [];
   for (const { raw, c, compute } of all) {
     const tab = c.sport === "Pokémon" ? "pokemon" : "portfolio";
-    const vault = c.location === "ShipMyCards Vault" ? " Sell it from the vault, don't ship it home." : "";
+    const vault = c.location === "ShipMyCards Vault" && c.grade && vaultRoute(c, ownGradeValue(c)).route === "consign" ? " Consign it from the vault, don't ship it home." : "";
     if (c.sellDecision === "Grade First" && c.gradeCall === "YES") {
       add({ id: `grade:${c.id}`, icon: "🔍", title: `Grade ${cardName(c)}`, why: "The grade call is YES. Check the corners, edges and centring under a light first.", worth: Math.max(0, Number(c.gradedEV) || 0), tab });
       continue;
@@ -108,6 +108,18 @@ function nextSteps(cards, pokemonCards) {
     });
   }
 
+  const box = vaultPlan(all.map((x) => x.c), postage);
+  if (box.ready) {
+    add({
+      id: "ship",
+      icon: "📦",
+      title: `Ship ${box.home.length} card${box.home.length === 1 ? "" : "s"} home from ShipMyCards`,
+      why: `They're worth about ${fmtMoney(box.boxValue)} and the box costs about ${fmtMoney(box.cost)}. Business Summary lists which ones. Get a real postage quote first.`,
+      worth: box.boxValue * 0.15,
+      tab: "taxsummary",
+    });
+  }
+
   // Cheap raw cards at home, by sport.
   const groups = {};
   for (const { c } of all) {
@@ -153,10 +165,12 @@ function nextSteps(cards, pokemonCards) {
 function NextSteps({ cards, pokemonCards, setTab }) {
   const [aside, setAside] = useState({});
   const [showAll, setShowAll] = useState(false);
+  const [postage, setPostage] = useState(PLANNER_DEFAULTS.shipHomeCost);
   useEffect(() => {
     storageGet(NEXT_STEPS_KEY).then((s) => s && typeof s === "object" && setAside(s));
+    storageGet(BUDGET_STORAGE_KEY).then((b) => b && b.planner && b.planner.shipHomeCost != null && setPostage(b.planner.shipHomeCost));
   }, []);
-  const steps = useMemo(() => nextSteps(cards, pokemonCards), [cards, pokemonCards]);
+  const steps = useMemo(() => nextSteps(cards, pokemonCards, postage), [cards, pokemonCards, postage]);
   const isAside = (s) => aside[s.id] && (Date.now() - new Date(aside[s.id]).getTime()) / 86400000 < NEXT_STEPS_HIDE_DAYS;
   const open = steps.filter((s) => !isAside(s));
   const hidden = steps.length - open.length;

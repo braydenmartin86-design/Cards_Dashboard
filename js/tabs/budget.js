@@ -434,6 +434,8 @@ function BudgetCalendar({ cards, pokemonCards, boxBreaks, manualExpenses, setMan
         )}
       </div>
 
+      <VaultPlan cards={cards} pokemonCards={pokemonCards} postage={{ ...PLANNER_DEFAULTS, ...(b.planner || {}) }.shipHomeCost} onPostage={(v) => update({ planner: { ...PLANNER_DEFAULTS, ...(b.planner || {}), shipHomeCost: v } })} />
+
       <MoneyPlanner balance={balance} b={b} update={update} cards={cards} pokemonCards={pokemonCards} targets={targets} buyList={buyList} />
 
       <IncomeStreams b={b} update={update} cards={cards} pokemonCards={pokemonCards} boxBreaks={boxBreaks} />
@@ -464,8 +466,6 @@ const SHOP_RETURN = 0.2;
 const SHOP_MONTHS = 1.5;
 const SHOP_RATE = SHOP_RETURN / SHOP_MONTHS;
 const MIN_SHOP = 15;
-const SHIP_MIN_CARDS = 6;
-const SHIP_MAX_SHARE = 0.15; // shipping should be under ~15% of what the cards are worth
 
 function MoneyPlanner({ balance, b, update, cards, pokemonCards, targets, buyList }) {
   const p = { ...PLANNER_DEFAULTS, ...(b.planner || {}) };
@@ -497,21 +497,12 @@ function MoneyPlanner({ balance, b, update, cards, pokemonCards, targets, buyLis
     })
     .filter((o) => o.cost > 0 && o.gain > 0);
 
-  // 📦 Ship home: cheap cards stuck in the vault (under US$50 isn't worth consigning) — except
-  // sports that sell far better to US buyers (NFL, MLB…), which stay there and get consigned.
-  const vaultCheapAll = all
-    .filter((c) => c.location === "ShipMyCards Vault" && (c.status === "Raw" || c.status === "Graded"))
-    .map((c) => ({ c, v: currentMarketValue(c) }))
-    .filter((x) => x.v != null && audToUsd(x.v) < 50);
-  const vaultCheap = vaultCheapAll.filter((x) => !sellsBestInUS(x.c));
-  const stayInUS = vaultCheapAll.filter((x) => sellsBestInUS(x.c));
-  const stayValue = stayInUS.reduce((s, x) => s + x.v, 0);
-  const stayFees = stayInUS.reduce((s, x) => s + pcSportscardsViaSmcFee(x.v), 0);
-  const vaultValue = vaultCheap.reduce((s, x) => s + x.v, 0);
-  const shipCost = Number(p.shipHomeCost) || 0;
-  const shipWorth = vaultCheap.length >= SHIP_MIN_CARDS && shipCost <= vaultValue * SHIP_MAX_SHARE;
-  const shipOpt = vaultCheap.length
-    ? { kind: "ship", key: "ship", label: `Ship ${vaultCheap.length} cheap card${vaultCheap.length === 1 ? "" : "s"} home from ShipMyCards`, cost: shipCost, note: `about ${fmtMoney(shipCost / vaultCheap.length)} a card · worth about ${fmtMoney(vaultValue)} together · sell them as team lots once they're home` }
+  // 📦 Ship home: the vault panel's own answer, so the two can't disagree.
+  const vault = vaultPlan(all, p.shipHomeCost);
+  const shipCost = vault.cost;
+  const shipWorth = vault.ready;
+  const shipOpt = vault.home.length
+    ? { kind: "ship", key: "ship", label: `Ship ${vault.home.length} card${vault.home.length === 1 ? "" : "s"} home from ShipMyCards`, cost: shipCost, note: `worth about ${fmtMoney(vault.boxValue)} together · the vault list above shows which ones` }
     : null;
 
   // 🛒 What to look for when shopping: Monthly Targets in their buy window (best researched first),
@@ -572,11 +563,8 @@ function MoneyPlanner({ balance, b, update, cards, pokemonCards, targets, buyLis
           <Field label="Keep spare (%)">
             <input type="number" min="0" max="90" value={p.reservePct} onChange={(e) => setP({ reservePct: e.target.value })} style={{ width: 80 }} />
           </Field>
-          <Field label="ShipMyCards ship-home cost (A$)">
-            <input type="number" min="0" step="1" value={p.shipHomeCost} onChange={(e) => setP({ shipHomeCost: e.target.value })} style={{ width: 110 }} />
-          </Field>
           <div style={{ fontSize: 11, color: "#6B7180", lineHeight: 1.5, flexBasis: "100%" }}>
-            Keeping some spare covers fees, postage and a good buy that turns up unexpectedly. Ship-home cost: ShipMyCards charges carrier postage for the whole box (no outtake fee). Their estimate for ePacket — the cheapest option to Australia for small boxes — is about US$22–31 for 2 lb, so A$40 is a starting guess; use their real quote when you request a shipment. Keep a box's value under A$1,000 so it doesn't need a customs broker.
+            Keeping some spare covers fees, postage and a good buy that turns up unexpectedly.
           </div>
         </div>
       )}
@@ -621,16 +609,6 @@ function MoneyPlanner({ balance, b, update, cards, pokemonCards, targets, buyLis
         </>
       )}
 
-      {shipOpt && !shipWorth && (
-        <div style={{ fontSize: 11.5, color: "#8B90A0", marginTop: 8, lineHeight: 1.5 }}>
-          📦 Not yet worth shipping your {vaultCheap.length} cheap {[...new Set(vaultCheap.map((x) => x.c.sport).filter(Boolean))].join("/")} vault card{vaultCheap.length === 1 ? "" : "s"} home — about {fmtMoney(shipCost / vaultCheap.length)} each, and {fmtMoney(shipCost)} shipping is {Math.round((shipCost / Math.max(vaultValue, 1)) * 100)}% of the {fmtMoney(vaultValue)} they're worth. It's worth it once the box is worth about {fmtMoney(shipCost / SHIP_MAX_SHARE)}+{vaultCheap.length < SHIP_MIN_CARDS ? ` and has ${SHIP_MIN_CARDS}+ cards` : ""} — keep adding cheap pickups to the vault until then.
-        </div>
-      )}
-      {stayInUS.length > 0 && (
-        <div style={{ fontSize: 11.5, color: "#8B90A0", marginTop: 8, lineHeight: 1.5 }}>
-          🇺🇸 Leave your {stayInUS.length} cheap {[...new Set(stayInUS.map((x) => x.c.sport))].join("/")} vault card{stayInUS.length === 1 ? "" : "s"} ({fmtMoney(stayValue)}) in the US — they sell far better to US buyers than in Australia. Give each a week on the ShipMyCards Marketplace, then consign to PC Sportscards: about {fmtMoney(stayFees)} in fees all up ({Math.round((stayFees / Math.max(stayValue, 1)) * 100)}%), taken from the sale, not your bankroll. Storage while they wait is close to free — the first 180 days are included, then about US$0.10 a card every 90 days.
-        </div>
-      )}
       {notYet.length > 0 && plan.length > 0 && (
         <div style={{ fontSize: 11.5, color: "#6B7180", marginTop: 8, lineHeight: 1.5 }}>
           Also possible, but a typical flip should beat them: {notYet.slice(0, 3).map((o) => `${PLAN_KIND[o.kind].icon} ${o.label} (${fmtMoney(o.cost)}, about +${fmtMoney(o.gain)})`).join(" · ")}
