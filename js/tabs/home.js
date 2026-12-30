@@ -16,7 +16,7 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
   }, [allEnriched]);
 
   const buyComputed = useMemo(() => buyList.map(computeBuy), [buyList]);
-  const readyToBuy = buyComputed.filter((t) => ["BUY", "BUY TO HOLD", "OFFER"].includes(t.decision) && t.biddingStatus === "Watching");
+  const readyToBuy = buyComputed.filter((t) => ["BUY", "BUY TO HOLD", "BUY TO GRADE", "OFFER"].includes(t.decision) && t.biddingStatus === "Watching");
   const bidsPlaced = buyComputed.filter((t) => ["Bid Placed", "Offer Sent"].includes(t.biddingStatus));
 
   const boxTotalsAll = useMemo(() => {
@@ -68,7 +68,7 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
             readyToBuy.slice(0, 5).map((t) => (
               <DashRow key={t.id} onClick={() => setTab("buy")}>
                 <span style={{ fontWeight: 600 }}>{t.player || "Unnamed"}</span>
-                <span className="mono" style={{ fontSize: 10.5, color: "#C9A227" }}>{t.decision === "OFFER" ? `offer ${fmtMoney(t.offer.first)}` : `${fmtMoney(t.maxSnipeBid)} max`}</span>
+                <span className="mono" style={{ fontSize: 10.5, color: "#C9A227" }}>{t.decision === "OFFER" ? `offer ${fmtMoney(t.offer.first)}` : t.decision === "BUY TO GRADE" ? `grade, up to ${fmtMoney(t.gradeMax)}` : `${fmtMoney(t.maxSnipeBid)} max`}</span>
               </DashRow>
             ))
           )}
