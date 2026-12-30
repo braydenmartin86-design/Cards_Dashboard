@@ -16,8 +16,8 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
   }, [allEnriched]);
 
   const buyComputed = useMemo(() => buyList.map(computeBuy), [buyList]);
-  const readyToBuy = buyComputed.filter((t) => t.decision === "BUY" && t.biddingStatus === "Watching");
-  const bidsPlaced = buyComputed.filter((t) => t.biddingStatus === "Bid Placed");
+  const readyToBuy = buyComputed.filter((t) => (t.decision === "BUY" || t.decision === "OFFER") && t.biddingStatus === "Watching");
+  const bidsPlaced = buyComputed.filter((t) => ["Bid Placed", "Offer Sent"].includes(t.biddingStatus));
 
   const boxTotalsAll = useMemo(() => {
     const all = boxBreaks.map(boxTotals);
@@ -63,12 +63,12 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
       <div style={{ display: "grid", gridTemplateColumns: "1fr", gap: 16, marginBottom: 16 }}>
         <DashCard title="🎯 Ready to buy" onViewAll={() => setTab("buy")} count={readyToBuy.length}>
           {readyToBuy.length === 0 ? (
-            <EmptyRow text="No pending BUY calls in your watch list." />
+            <EmptyRow text="No cards worth buying or making an offer on in your watch list." />
           ) : (
             readyToBuy.slice(0, 5).map((t) => (
               <DashRow key={t.id} onClick={() => setTab("buy")}>
                 <span style={{ fontWeight: 600 }}>{t.player || "Unnamed"}</span>
-                <span className="mono" style={{ fontSize: 10.5, color: "#C9A227" }}>{fmtMoney(t.maxSnipeBid)} ceiling</span>
+                <span className="mono" style={{ fontSize: 10.5, color: "#C9A227" }}>{t.decision === "OFFER" ? `offer ${fmtMoney(t.offer.first)}` : `${fmtMoney(t.maxSnipeBid)} max`}</span>
               </DashRow>
             ))
           )}
@@ -76,15 +76,15 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
       </div>
 
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 16, marginBottom: 16 }}>
-        <DashCard title="🔨 Bids placed" onViewAll={() => setTab("buy")} count={bidsPlaced.length}>
+        <DashCard title="🔨 Bids and offers sent" onViewAll={() => setTab("buy")} count={bidsPlaced.length}>
           {bidsPlaced.length === 0 ? (
-            <EmptyRow text="No active bids right now." />
+            <EmptyRow text="No active bids or offers right now." />
           ) : (
             bidsPlaced.slice(0, 5).map((t) => (
               <DashRow key={t.id} onClick={() => setTab("buy")}>
                 <span style={{ fontWeight: 600 }}>{t.player || "Unnamed"}</span>
-                <span className="mono" style={{ fontSize: 10.5, color: t.alreadyOverMax ? "#B4472E" : "#4E8B6B" }}>
-                  {fmtMoney(Number(t.paidAmount) || 0)} bid{t.alreadyOverMax ? " — over ceiling" : ""}
+                <span className="mono" style={{ fontSize: 10.5, color: !t.fixedPrice && t.alreadyOverMax ? "#B4472E" : "#4E8B6B" }}>
+                  {fmtMoney(Number(t.paidAmount) || 0)} {t.biddingStatus === "Offer Sent" ? "offer" : "bid"}{!t.fixedPrice && t.alreadyOverMax ? " — over ceiling" : ""}
                 </span>
               </DashRow>
             ))

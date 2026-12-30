@@ -29,6 +29,7 @@ function newBuyTarget() {
     shipMyCards: "None",
     currentBid: "",
     maxBudget: 50,
+    listingType: "Auction",
     biddingStatus: "Watching",
     quantity: 1,
     paidAmount: "",
@@ -131,7 +132,7 @@ function ebayListingToForm(listing) {
     listingUrl: listing.url,
     listingTitle: title,
     listingEndDate: listing.endDate || null,
-    listingType: isAuction ? "Auction" : "Buy It Now",
+    listingType: isAuction ? "Auction" : (listing.buyingOptions || []).includes("BEST_OFFER") ? "Buy It Now or offer" : "Buy It Now",
     sport: sport || undefined,
     isPokemonInsert: isPokemon || undefined,
     player: player || undefined,
@@ -258,10 +259,58 @@ const GAP_ZONE_STYLE = {
   "NO-BUY": { color: "#B4472E", label: "🔴 No-buy zone" },
 };
 
-const BID_STATUS_OPTIONS = ["Watching", "Bid Placed", "Won", "Lost"];
+const BUY_DECISION_COLOR = { BUY: "#4E8B6B", OFFER: "#2FA89A", "SMALL PROFIT": "#C9A227", PASS: "#B4472E" };
+const buyDecisionColor = (t) => BUY_DECISION_COLOR[t.decision] || "#5C6270";
+const maxPriceLabel = (t) => (t.fixedPrice ? "Most to pay" : "Max snipe bid (ceiling)");
+
+// One or two plain sentences on why the card got its call.
+function buyReason(t) {
+  if (!t.decision) return "";
+  const price = Number(t.currentBid) || 0;
+  const max = fmtMoney(t.maxSnipeBid);
+  const word = t.fixedPrice ? "asking price" : "current bid";
+  if (t.decision === "BUY") return price > 0 ? `At this ${word} it should make at least 20%.` : `Worth it up to ${max}.`;
+  if (t.decision === "OFFER") return "Too dear at the asking price, but worth an offer.";
+  if (t.decision === "SMALL PROFIT")
+    return `Only about ${fmtMoney(t.estProfit)} profit, so one small surprise wipes it out. Best for cards that sell often. ${max} or less makes it a BUY.`;
+  if (t.passReason === "costs") return "Postage and fees cost more than this card is worth.";
+  if (t.passReason === "budget") return `The numbers could work, but not within your ${fmtMoney(Number(t.maxBudget))} max budget for this card. Raise the budget below if you're happy to spend more.`;
+  if (t.takesOffers) return `You'd need it for about ${fmtMoney(Math.min(t.maxSnipeBid, Number(t.maxBudget) > 0 ? Number(t.maxBudget) : Infinity))}, too far under the asking price for an offer to be worth sending.`;
+  return t.fixedPrice ? `It would need to drop to ${max}. Save it on eBay and watch for a price cut or an offer from the seller.` : `The bid is already past what leaves a profit. ${max} was the most to pay.`;
+}
+
+function BuyOfferBox({ t, onSent }) {
+  const [copied, setCopied] = useState(false);
+  const o = t.offer;
+  if (!o) return null;
+  const sent = t.biddingStatus === "Offer Sent";
+  return (
+    <div style={{ border: "1px solid #2FA89A66", borderRadius: 8, padding: "10px 12px", background: "#2FA89A12", marginBottom: 10, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.55 }}>
+      <div className="oswald" style={{ fontSize: 17, fontWeight: 700, color: "#2FA89A" }}>Send an offer of {fmtMoney(o.first)}</div>
+      {o.askIsFine ? (
+        <div>The asking price is already a BUY, so it's just worth trying for less. If they say no, pay the {fmtMoney(Number(t.currentBid))}.</div>
+      ) : (
+        <div>
+          If they counter, <b style={{ color: "#EDEAE1" }}>{fmtMoney(o.max)}</b> or less is a good buy.
+          {o.limit > o.max && <> Walk away above <b style={{ color: "#EDEAE1" }}>{fmtMoney(o.limit)}</b>.</>}
+        </div>
+      )}
+      <div style={{ fontSize: 11.5, color: "#8B90A0" }}>That's {Math.round((1 - o.first / Number(t.currentBid)) * 100)}% under the asking price, before postage. If it's accepted you're expected to pay, so only send it if you want the card.</div>
+      {onSent && !["Won", "Lost"].includes(t.biddingStatus) && (
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 8 }}>
+          <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => copyToClipboard(String(o.first)).then((ok) => { setCopied(ok); setTimeout(() => setCopied(false), 1500); })}>{copied ? "Copied" : "Copy amount"}</button>
+          {!sent && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => onSent(o.first)}>I sent this offer</button>}
+        </div>
+      )}
+    </div>
+  );
+}
+
+const BID_STATUS_OPTIONS = ["Watching", "Bid Placed", "Offer Sent", "Won", "Lost"];
 const BID_STATUS_COLOR = {
   Watching: "#5C7A99",
   "Bid Placed": "#C9A227",
+  "Offer Sent": "#C9A227",
   Won: "#4E8B6B",
   Lost: "#B4472E",
 };
@@ -294,7 +343,7 @@ function BuyEvaluator({ buyList, setBuyList, onWin }) {
   return (
     <div style={{ marginTop: 24 }}>
       <div style={{ fontSize: 13, color: "#A7ADBB", marginBottom: 16 }}>
-        This month's spend on won auctions:{" "}
+        This month's spend on cards you've won or bought:{" "}
         <span className="oswald" style={{ fontWeight: 600, color: "#4E8B6B", fontSize: 15 }}>
           {fmtMoney(monthSpend)}
         </span>
@@ -303,7 +352,7 @@ function BuyEvaluator({ buyList, setBuyList, onWin }) {
 
       <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 16 }}>
         <div style={{ fontSize: 13, color: "#8B90A0" }}>
-          Log an auction you're watching. Same buy/pass logic as your spreadsheet — adjusted market value, snipe bid, and grade recommendation.
+          Add an auction or Buy It Now card you're looking at. You'll get the most to pay, a buy or pass call, and an offer to send if the seller takes them.
         </div>
         <button className="btnPrimary" onClick={() => setShowAdd(true)}>
           <Plus size={16} /> New target
@@ -312,7 +361,7 @@ function BuyEvaluator({ buyList, setBuyList, onWin }) {
 
       {computed.length === 0 ? (
         <div style={{ padding: "3rem 0", textAlign: "center", color: "#5C6270", border: "1px solid #2C303B", borderRadius: 10 }}>
-          No auctions logged yet.
+          No cards added yet.
         </div>
       ) : (
         <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
@@ -447,9 +496,9 @@ function BuyGradePhotoCheck({ target, onUpdate }) {
 }
 
 function BuyRow({ t, onClick }) {
-  const decisionColor = t.decision === "BUY" ? "#4E8B6B" : t.decision === "PASS" ? "#B4472E" : "#5C6270";
+  const decisionColor = buyDecisionColor(t);
   const heatColor = t.auctionHeat === "Hot" ? "#B4472E" : t.auctionHeat === "Mid" ? "#C9A227" : "#5C7A99";
-  const gapStyle = t.gapZone && t.decision !== "PASS" ? GAP_ZONE_STYLE[t.gapZone] : null;
+  const gapStyle = t.gapZone && t.gapZone !== "NO-BUY" && t.decision === "BUY" ? GAP_ZONE_STYLE[t.gapZone] : null;
   const statusColor = BID_STATUS_COLOR[t.biddingStatus] || "#5C7A99";
   const hasActual = t.actualProfit != null;
 
@@ -469,7 +518,11 @@ function BuyRow({ t, onClick }) {
         </div>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap", justifyContent: "flex-end" }}>
           <span className="mono" style={{ fontSize: 10.5, padding: "3px 9px", borderRadius: 999, background: `${statusColor}22`, color: statusColor }}>{t.biddingStatus}</span>
-          <span className="mono" style={{ fontSize: 10.5, padding: "3px 9px", borderRadius: 999, background: `${heatColor}22`, color: heatColor }}>{t.auctionHeat}</span>
+          {t.fixedPrice ? (
+            <span className="mono" style={{ fontSize: 10.5, padding: "3px 9px", borderRadius: 999, background: "#5C7A9922", color: "#8B90A0" }}>{t.listingType}</span>
+          ) : (
+            <span className="mono" style={{ fontSize: 10.5, padding: "3px 9px", borderRadius: 999, background: `${heatColor}22`, color: heatColor }}>{t.auctionHeat}</span>
+          )}
           {gapStyle && (
             <span className="mono" style={{ fontSize: 10.5, padding: "3px 9px", borderRadius: 999, background: `${gapStyle.color}22`, color: gapStyle.color }}>{gapStyle.label}</span>
           )}
@@ -483,13 +536,14 @@ function BuyRow({ t, onClick }) {
       {t.marketPrice > 0 ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
           <MiniStat label="Market price" value={fmtMoney(t.marketPrice)} />
-          <MiniStat label="Max snipe bid (ceiling)" value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
+          <MiniStat label={maxPriceLabel(t)} value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
           <MiniStat label={hasActual ? "Actual profit" : "Est. profit"} value={fmtMoney(hasActual ? t.actualProfit : t.estProfit)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
           <MiniStat label={hasActual ? "Actual ROI %" : "ROI %"} value={fmtPct(hasActual ? t.actualROIPct : t.roiPct)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
         </div>
       ) : (
         <div style={{ fontSize: 12, color: "#6B7180" }}>Add sale prices to calculate your max bid — click to open.</div>
       )}
+      {t.offer && !t.offer.askIsFine && <div style={{ fontSize: 12.5, fontWeight: 600, color: "#2FA89A", marginTop: 8 }}>💬 Offer {fmtMoney(t.offer.first)}, up to {fmtMoney(t.offer.max)} (asking {fmtMoney(Number(t.currentBid))})</div>}
       <div style={{ fontSize: 12, marginTop: 8, color: postageMissing(t) ? "#C9A227" : "#8B90A0" }}>
         {postageMissing(t) ? "⚠️ No postage entered" : Number(t.shipping) > 0 ? `📮 Postage ${fmtMoney(Number(t.shipping))} included` : "📮 Free postage"}
       </div>
@@ -505,7 +559,7 @@ function BuyCostLine({ t }) {
   const price = bid > 0 ? bid : t.maxSnipeBid || 0;
   const postage = Number(t.shipping) || 0;
   const parts = [
-    `${fmtMoney(price)} ${bid > 0 ? (t.biddingStatus === "Won" ? "paid" : "bid") : "max bid"}`,
+    `${fmtMoney(price)} ${bid > 0 ? (t.biddingStatus === "Won" ? "paid" : t.fixedPrice ? "asking price" : "bid") : t.fixedPrice ? "most to pay" : "max bid"}`,
     postageMissing(t) ? null : postage > 0 ? `${fmtMoney(postage)} postage` : "free postage",
     t.holdingFee > 0 ? `${fmtMoney(t.holdingFee)} ShipMyCards handling` : null,
   ].filter(Boolean);
@@ -513,19 +567,19 @@ function BuyCostLine({ t }) {
     <div style={{ fontSize: 12.5, color: "#C6CAD4", marginBottom: 10, lineHeight: 1.5 }}>
       {price > 0 && <div>Total cost: <b style={{ color: "#EDEAE1" }}>{fmtMoney(price + postage + t.holdingFee)}</b> ({parts.join(" + ")})</div>}
       {postageMissing(t) ? (
-        <div style={{ color: "#C9A227" }}>⚠️ No postage entered, so the max bid and profit look better than they are. Add it below, or 0 if it's free.</div>
+        <div style={{ color: "#C9A227" }}>⚠️ No postage entered, so these numbers look better than they are. Add it below, or 0 if it's free.</div>
       ) : (
-        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already taken off your max bid. Bidding the full max still leaves about 20% profit if it sells at the expected price.</div>
+        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already allowed for. Paying the {fmtMoney(t.maxSnipeBid)} maximum still leaves about 20% profit if it sells at the expected price.</div>
       )}
     </div>
   );
 }
 
 function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
-  const decisionColor = t.decision === "BUY" ? "#4E8B6B" : t.decision === "PASS" ? "#B4472E" : "#5C6270";
+  const decisionColor = buyDecisionColor(t);
   const statusColor = BID_STATUS_COLOR[t.biddingStatus] || "#5C7A99";
   const [justPromoted, setJustPromoted] = useState(false);
-  const paidLabel = t.biddingStatus === "Bid Placed" ? "Bid amount" : "Paid amount";
+  const paidLabel = t.biddingStatus === "Bid Placed" ? "Bid amount" : t.biddingStatus === "Offer Sent" ? "Offer amount" : "Paid amount";
 
   // Promotion to My Cards can be triggered by either field, whichever gets filled in second —
   // marking "Won" before typing the paid amount used to promote immediately with $0 and never
@@ -575,6 +629,8 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
             {t.decision}
           </span>
         )}
+        {t.decision && <div style={{ fontSize: 13, color: "#C6CAD4", lineHeight: 1.5, marginBottom: 10 }}>{buyReason(t)}</div>}
+        <BuyOfferBox t={t} onSent={(amount) => onUpdate(t.id, { biddingStatus: "Offer Sent", paidAmount: amount })} />
 
         {justPromoted && (
           <div style={{ fontSize: 12, color: "#4E8B6B", marginBottom: 10, display: "flex", alignItems: "center", gap: 6 }}>
@@ -585,7 +641,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         {t.marketPrice > 0 ? (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 6 }}>
             <MiniStat label="Market price" value={fmtMoney(t.marketPrice)} />
-            <MiniStat label="Max snipe bid (ceiling)" value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
+            <MiniStat label={maxPriceLabel(t)} value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
             <MiniStat label="Est. profit" value={fmtMoney(t.estProfit)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
             <MiniStat label="ROI %" value={fmtPct(t.roiPct)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
           </div>
@@ -595,22 +651,11 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         {t.marketPrice > 0 && (
           <div style={{ fontSize: 11, color: "#6B7180", marginBottom: 10 }}>
             {Number(t.currentBid) > 0
-              ? `Profit/ROI based on your current bid of ${fmtMoney(Number(t.currentBid))}.`
-              : "No current bid logged — profit/ROI assumes you pay the full ceiling."}
+              ? `Profit/ROI based on the ${t.fixedPrice ? "asking price" : "current bid"} of ${fmtMoney(Number(t.currentBid))}.`
+              : `No ${t.fixedPrice ? "asking price" : "current bid"} entered, so profit/ROI assumes you pay the maximum.`}
           </div>
         )}
         {t.marketPrice > 0 && <BuyCostLine t={t} />}
-        {t.alreadyOverMax && (
-          <div style={{ fontSize: 12, color: "#B4472E", marginBottom: 10 }}>
-            ⚠️ Current bid ({fmtMoney(Number(t.currentBid))}) is already above your max snipe bid — pass.
-          </div>
-        )}
-        {t.decision === "PASS" && !t.alreadyOverMax && t.percentGap != null && t.percentGap >= 0.3 && (
-          <div style={{ fontSize: 12, color: "#C9A227", marginBottom: 10 }}>
-            ⚠️ Your bid looks like a big discount vs market price, but it's still a PASS — shipping/holding costs are eating the margin on a card this cheap. Worth checking if this is one to skip or bundle into a bigger shipment.
-          </div>
-        )}
-
         <CompFinder
           card={t}
           grade={buyGrade(t)}
@@ -635,7 +680,12 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
-          <Field label="Current bid (optional)">
+          <Field label="Listing type">
+            <select value={t.listingType} onChange={(e) => onUpdate(t.id, { listingType: e.target.value })}>
+              {LISTING_TYPES.map((x) => <option key={x}>{x}</option>)}
+            </select>
+          </Field>
+          <Field label={t.fixedPrice ? "Asking price (A$)" : "Current bid (optional)"}>
             <input type="number" step="0.01" value={t.currentBid} onChange={(e) => onUpdate(t.id, { currentBid: e.target.value })} />
           </Field>
           <Field label="Postage to you (A$)">
@@ -680,7 +730,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
               )}
             </div>
             <div style={{ fontSize: 10.5, color: "#6B7180", marginBottom: 8 }}>
-              Costed against your Max Snipe Bid ceiling ({fmtMoney(t.maxSnipeBid)}), not the current bid — the worst-case price you'd actually pay, since bids climb before close.
+              Costed at the most you should pay ({fmtMoney(t.maxSnipeBid)}), not the {t.fixedPrice ? "asking price" : "current bid, since bids climb before close"}.
             </div>
             {t.gradeAnalysis && (
               <div style={{ fontSize: 10.5, color: "#8B6FD6", marginBottom: 8 }}>
@@ -719,7 +769,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
 
         {t.actualProfit != null && (
           <div style={{ marginTop: 10, border: "1px solid #4E8B6B55", borderRadius: 8, padding: "10px 12px", background: "#4E8B6B0f" }}>
-            <div style={{ fontSize: 11, color: "#8B90A0", textTransform: "uppercase", marginBottom: 8 }}>Recalculated from what you {t.biddingStatus === "Won" ? "paid" : "bid"}</div>
+            <div style={{ fontSize: 11, color: "#8B90A0", textTransform: "uppercase", marginBottom: 8 }}>Recalculated from what you {t.biddingStatus === "Won" ? "paid" : t.biddingStatus === "Offer Sent" ? "offered" : "bid"}</div>
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8 }}>
               <MiniStat label="Actual est. profit" value={fmtMoney(t.actualProfit)} color={t.actualProfit >= 0 ? "#4E8B6B" : "#B4472E"} emphasis />
               <MiniStat label="Actual ROI %" value={fmtPct(t.actualROIPct)} color={t.actualProfit >= 0 ? "#4E8B6B" : "#B4472E"} emphasis />
@@ -763,13 +813,14 @@ const LISTING_READ_PROMPT = `You are reading one eBay trading card listing, from
 - print_run: for a numbered card such as 12/99, the 99
 - grading_company and grade: only if the card is in a graded slab, e.g. "PSA" and "10"
 - is_auction: true if it takes bids, false if it is Buy It Now only
+- accepts_offers: true if it shows "Make offer", "Best offer" or "or Best Offer", otherwise false
 - price: the current bid, or the Buy It Now price if there are no bids. If both a foreign price and an approximate AU price are shown, use the AU price
 - price_currency: "AUD" for AU $, "USD" for US $, or the code for another currency. If only $ is shown, null
 - bids and watchers: numbers
 - shipping: postage to the buyer as a number, 0 if free, with shipping_currency the same way as price_currency
 
 Reply with ONLY valid JSON in this shape:
-{"title":null,"player":null,"sport":null,"year":null,"set_name":null,"parallel":null,"card_number":null,"rookie":false,"print_run":null,"grading_company":null,"grade":null,"is_auction":null,"price":null,"price_currency":null,"bids":null,"watchers":null,"shipping":null,"shipping_currency":null}`;
+{"title":null,"player":null,"sport":null,"year":null,"set_name":null,"parallel":null,"card_number":null,"rookie":false,"print_run":null,"grading_company":null,"grade":null,"is_auction":null,"accepts_offers":false,"price":null,"price_currency":null,"bids":null,"watchers":null,"shipping":null,"shipping_currency":null}`;
 
 async function readListingWithAi({ text = "", image = null }) {
   const raw = await callGeminiAi(text ? `${LISTING_READ_PROMPT}\n\nCopied text:\n${text.slice(0, 6000)}` : LISTING_READ_PROMPT, image);
@@ -806,7 +857,8 @@ function readListingLocally(text) {
     card_number: (title.match(/#\s*([A-Z0-9-]+)/i) || [])[1] || null,
     price,
     price_currency: priceCur,
-    is_auction: /\bbids?\b/i.test(text) ? true : null,
+    is_auction: /\bbids?\b/i.test(text) ? true : /buy it now/i.test(text) ? false : null,
+    accepts_offers: /make (an )?offer|best offer/i.test(text),
     bids: num(text.match(/(\d+)\s*bids?\b/i)),
     watchers: num(text.match(/(\d+)\s*(?:watchers?|watching)\b/i)),
     shipping: ship,
@@ -831,7 +883,7 @@ function readListingToForm(read) {
   const price = cash(read.price, read.price_currency);
   const mapped = ebayListingToForm({
     title: str(read.title),
-    buyingOptions: read.is_auction ? ["AUCTION"] : [],
+    buyingOptions: read.is_auction ? ["AUCTION"] : read.accepts_offers === true ? ["BEST_OFFER"] : [],
     price,
     bidCount: number(read.bids),
     shippingCost: cash(read.shipping, read.shipping_currency),
@@ -839,7 +891,7 @@ function readListingToForm(read) {
   });
   const { patch, missing, notes } = mapped;
   delete patch.listingEndDate;
-  if (read.is_auction == null) delete patch.listingType;
+  if (read.is_auction == null && read.accepts_offers !== true) delete patch.listingType;
   if (SPORT_OPTIONS.includes(read.sport)) {
     patch.sport = read.sport;
     patch.isPokemonInsert = read.sport === "Pokémon";
@@ -1096,8 +1148,13 @@ function BuyModal({ onClose, onSave }) {
               </select>
             </Field>
           </div>
+          <Field label="Listing type">
+            <select value={preview.listingType} onChange={(e) => setForm({ ...form, listingType: e.target.value })}>
+              {LISTING_TYPES.map((x) => <option key={x}>{x}</option>)}
+            </select>
+          </Field>
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <Field label="Current bid (optional)"><input type="number" step="0.01" value={form.currentBid} onChange={(e) => setForm({ ...form, currentBid: e.target.value })} /></Field>
+            <Field label={preview.fixedPrice ? "Asking price (A$)" : "Current bid (optional)"}><input type="number" step="0.01" value={form.currentBid} onChange={(e) => setForm({ ...form, currentBid: e.target.value })} /></Field>
             <Field label="Max budget for this card"><input type="number" step="0.01" value={form.maxBudget} onChange={(e) => setForm({ ...form, maxBudget: e.target.value })} /></Field>
           </div>
 
@@ -1106,9 +1163,11 @@ function BuyModal({ onClose, onSave }) {
             {preview.marketPrice > 0 ? (
               <>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-                  <MiniStat label="Max snipe bid (ceiling)" value={fmtMoney(preview.maxSnipeBid)} color="#C9A227" emphasis />
-                  <MiniStat label="Decision" value={preview.decision || "—"} color={preview.decision === "BUY" ? "#4E8B6B" : "#B4472E"} emphasis />
+                  <MiniStat label={maxPriceLabel(preview)} value={fmtMoney(preview.maxSnipeBid)} color="#C9A227" emphasis />
+                  <MiniStat label="Decision" value={preview.decision || "—"} color={buyDecisionColor(preview)} emphasis />
                 </div>
+                <div style={{ fontSize: 12.5, color: "#C6CAD4", marginBottom: 8, lineHeight: 1.5 }}>{buyReason(preview)}</div>
+                <BuyOfferBox t={preview} />
                 {form.rawGraded === "Raw" && (preview.rawGGRBuy != null || preview.gradedEVBuy != null) && (
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
                     <MiniStat label="Potential Raw GGR" value={preview.rawGGRBuy != null ? fmtMoney(preview.rawGGRBuy) : "—"} color={preview.rawGGRBuy >= 0 ? "#4E8B6B" : "#B4472E"} />
@@ -1117,8 +1176,8 @@ function BuyModal({ onClose, onSave }) {
                 )}
                 <div style={{ fontSize: 11.5, color: "#6B7180" }}>
                   {form.currentBid
-                    ? `Based on your current bid of ${fmtMoney(Number(form.currentBid))} — est. profit ${fmtMoney(preview.estProfit)}, ROI ${fmtPct(preview.roiPct)}.`
-                    : "Add a current bid to see profit/ROI at that price — otherwise this assumes you pay the full ceiling."}
+                    ? `Based on the ${preview.fixedPrice ? "asking price" : "current bid"} of ${fmtMoney(Number(form.currentBid))} — est. profit ${fmtMoney(preview.estProfit)}, ROI ${fmtPct(preview.roiPct)}.`
+                    : `Add the ${preview.fixedPrice ? "asking price" : "current bid"} to see profit/ROI at that price. Until then this assumes you pay the maximum.`}
                   {form.rawGraded === "Raw" && (preview.rawGGRBuy != null || preview.gradedEVBuy != null) && " Grading EV already includes the selected grading service's fee."}
                 </div>
               </>
