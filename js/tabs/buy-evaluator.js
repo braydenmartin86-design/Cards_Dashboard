@@ -515,7 +515,7 @@ function BuyCostLine({ t }) {
       {postageMissing(t) ? (
         <div style={{ color: "#C9A227" }}>⚠️ No postage entered, so the max bid and profit look better than they are. Add it below, or 0 if it's free.</div>
       ) : (
-        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already taken off your max bid. Bidding the full max only breaks even.</div>
+        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already taken off your max bid. Bidding the full max still leaves about 20% profit if it sells at the expected price.</div>
       )}
     </div>
   );
