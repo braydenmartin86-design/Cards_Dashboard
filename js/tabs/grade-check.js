@@ -188,6 +188,7 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
       rawAvg: c.rawAvg ?? "",
       psa9Avg: c.psa9Avg ?? "",
       psa10Avg: c.psa10Avg ?? "",
+      belowAvg: usesPsa8(c) && Number(c.psa8Avg) > 0 ? Math.round(belowNineValue(c, Number(c.rawAvg) || 0, Number(c.psa8Avg), 1) * 100) / 100 : "",
     }));
   }
 

@@ -42,7 +42,7 @@ const MARK_FILTERS = [
 // Any price shown on the card that the app isn't using: raw, PSA 9 and PSA 10 for a raw card, just
 // its own grade for a slab.
 function hasOldPrice(c) {
-  const slots = c.grade ? [ownPriceSlot(c)] : ["raw", "psa9", "psa10"];
+  const slots = c.grade ? [ownPriceSlot(c)] : ["raw", ...(usesPsa8(c) ? ["psa8"] : []), "psa9", "psa10"];
   return slots.some((s) => s && Number(c[PRICE_SLOT_FIELDS[s]]) > 0 && !priceTrusted(c, s));
 }
 function hasGemRate(c) {
@@ -437,11 +437,11 @@ function CardValuePanel({ card, computed, onUpdate }) {
   const grading = Math.round(((computed.totalCost || 0) - (Number(card.paid) || 0) - ship) * 100) / 100;
   const history = slot ? card[`${slot}History`] : null;
   // Raw cards also show PSA 9 and PSA 10 when there are prices for them. Slabs only their own grade.
-  const psa = card.grade ? [] : ["psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0);
+  const psa = card.grade ? [] : [...(usesPsa8(card) ? ["psa8"] : []), "psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0);
   return (
     <>
       {psa.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: `repeat(${psa.length + 1}, 1fr)`, gap: 8, alignItems: "start", marginBottom: 8 }}>
+        <div style={{ display: "grid", gridTemplateColumns: psa.length > 2 ? "repeat(auto-fit, minmax(130px, 1fr))" : `repeat(${psa.length + 1}, 1fr)`, gap: 8, alignItems: "start", marginBottom: 8 }}>
           {["raw", ...psa].map((s) => (
             <div key={s}>
               <MiniStat emphasis label={`${gradeSlotLabel(card, s)} value`} value={card[PRICE_SLOT_FIELDS[s]] != null ? fmtMoney(card[PRICE_SLOT_FIELDS[s]]) : "—"} color={card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s) ? "#8B90A0" : undefined} />
@@ -485,10 +485,26 @@ function CardValuePanel({ card, computed, onUpdate }) {
 }
 
 // Raw cards only: what grading could do. Without prices you can trust it says so in one box.
+// Turns the PSA 8 price on or off for one card, whatever year it's from.
+function Psa8Toggle({ card, onChange }) {
+  const on = usesPsa8(card);
+  const auto = card.psa8 !== "on" && card.psa8 !== "off";
+  return (
+    <div style={{ fontSize: 11.5, color: "#8B90A0", marginBottom: 10, lineHeight: 1.5 }}>
+      <label style={{ display: "inline-flex", gap: 7, alignItems: "center", cursor: "pointer", fontSize: 12, color: "#C6CAD4", margin: 0 }}>
+        <input type="checkbox" checked={on} onChange={(e) => onChange(e.target.checked ? "on" : "off")} style={{ width: 15, height: 15, margin: 0 }} />
+        Include PSA 8 prices
+      </label>
+      {on && auto ? ` On because it's from ${cardYear(card)}.` : ""}
+    </div>
+  );
+}
+
 function GradingOutlook({ card, computed, onUpdate }) {
   if (card.status !== "Raw" || card.grade) return null;
+  const psa8Toggle = <Psa8Toggle card={card} onChange={(psa8) => onUpdate({ ...card, psa8 }, { keepOpen: true })} />;
   if (computed.gradeCall === "NO DATA") {
-    const old = ["psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0 && !priceTrusted(card, s));
+    const old = [...(usesPsa8(card) ? ["psa8"] : []), "psa9", "psa10"].filter((s) => Number(card[PRICE_SLOT_FIELDS[s]]) > 0 && !priceTrusted(card, s));
     const min10 = psa10Needed(card, card.sport === "Pokémon" ? computePokemonCard : computeCard);
     const missing = [!priceTrusted(card, "raw") && "raw", !priceTrusted(card, "psa10") && "PSA 10"].filter(Boolean).join(" and a ");
     return (
@@ -512,6 +528,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
             </details>
           )}
         </div>
+        {psa8Toggle}
       </>
     );
   }
@@ -520,13 +537,16 @@ function GradingOutlook({ card, computed, onUpdate }) {
     <>
       <SectionTitle>Is it worth grading?</SectionTitle>
       <GemRateBox key={card.id} card={card} computed={computed} onUpdate={onUpdate} />
+      {psa8Toggle}
       <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
+        {computed.psa8GGR != null && <MiniStat label="Profit as a PSA 8" value={fmtMoney(computed.psa8GGR)} color={computed.psa8GGR >= 0 ? "#4E8B6B" : "#B4472E"} />}
         <MiniStat label={est ? "Profit as a PSA 9 (guess)" : "Profit as a PSA 9"} value={computed.psa9GGR != null ? fmtMoney(computed.psa9GGR) : "—"} color={computed.psa9GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
         <MiniStat label="Profit as a PSA 10" value={computed.psa10GGR != null ? fmtMoney(computed.psa10GGR) : "—"} color={computed.psa10GGR >= 0 ? "#4E8B6B" : "#B4472E"} />
         <MiniStat label="Average result" value={computed.gradedEV != null ? fmtMoney(computed.gradedEV) : "—"} color={computed.gradedEV >= 0 ? "#4E8B6B" : "#B4472E"} />
         <MiniStat label="Grade it?" value={computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} />
       </div>
       {est && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>The PSA 9 price is a guess of {fmtMoney(computed.psa9Estimate)}: about 35% of the PSA 10 price. Add real PSA 9 sales with Update Comps to replace it.</div>}
+      {usesPsa8(card) && !card.gradeAnalysis && (card.setGemRate === "" || card.setGemRate == null) && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>Older cards rarely get a 10, so this guesses a 10% chance of a 10 and 35% of a 9. Add a gem rate or run a Grade Check for better odds.</div>}
       <GradingChoicesPanel card={card} computed={computed} onUpdate={onUpdate} />
     </>
   );
@@ -971,6 +991,7 @@ function TierSearchLinks({ details, grade }) {
 
 const TIER_FIELDS = {
   raw: { avg: "rawAvg", history: "rawHistory", label: "Raw" },
+  psa8: { avg: "psa8Avg", history: "psa8History", label: "PSA 8" },
   psa9: { avg: "psa9Avg", history: "psa9History", label: "PSA 9" },
   psa10: { avg: "psa10Avg", history: "psa10History", label: "PSA 10" },
 };
@@ -978,10 +999,11 @@ const TIER_FIELDS = {
 const MANUAL_CURRENCY_KEY = "cardflip_ev_manual_comp_currency";
 
 // Grade tiers to look up: graded cards only their own grade; raw cards Raw, PSA 9 and PSA 10.
-function compTiersFor(grade) {
+// Older raw cards get PSA 8 as well (see usesPsa8).
+function compTiersFor(grade, withPsa8) {
   return grade
     ? [{ key: tierKeyForGrade(grade) || "own", grade }]
-    : [{ key: "raw", grade: null }, { key: "psa9", grade: "PSA 9" }, { key: "psa10", grade: "PSA 10" }];
+    : [{ key: "raw", grade: null }, ...(withPsa8 ? [{ key: "psa8", grade: "PSA 8" }] : []), { key: "psa9", grade: "PSA 9" }, { key: "psa10", grade: "PSA 10" }];
 }
 
 // Comp values found for a card, written into its market-value columns plus price history.
@@ -1051,7 +1073,8 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
     setSource(null);
   }, [identity]);
 
-  const tiers = compTiersFor(grade);
+  const withPsa8 = !grade && usesPsa8(card);
+  const tiers = compTiersFor(grade, withPsa8);
   const [source, setSource] = useState(null); // "pasted" | "manual"
   const [showPaste, setShowPaste] = useState(false);
   const [pasteText, setPasteText] = useState("");
@@ -1178,7 +1201,7 @@ function CompFinder({ card, grade, onApply, title = "🔄 Update Comps", applyNo
             ))}
           </div>
           <div style={{ fontSize: 11, color: "#6B7180", marginBottom: 8, lineHeight: 1.5 }}>
-            Uses the last {COMPS_PER_TIER} sales for {grade ? grade : "Raw, PSA 9 and PSA 10"}. Paste a sold-listings page and confident matches are ticked for you (that needs the card #, from the back of the card), or type in sold prices yourself.
+            Uses the last {COMPS_PER_TIER} sales for {grade ? grade : withPsa8 ? "Raw, PSA 8, PSA 9 and PSA 10" : "Raw, PSA 9 and PSA 10"}. Paste a sold-listings page and confident matches are ticked for you (that needs the card #, from the back of the card), or type in sold prices yourself.
           </div>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", alignItems: "center" }}>
             <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 12px" }} onClick={() => setShowPaste((v) => !v)}>
@@ -2130,9 +2153,11 @@ function DetailModal({ card, onClose, onUpdate, onDelete, playerLabel = "Player"
       paid: Number(form.paid) || 0,
       shipping: Number(form.shipping) || 0,
       rawAvg: card.rawAvg ?? null,
+      psa8Avg: card.psa8Avg ?? null,
       psa9Avg: card.psa9Avg ?? null,
       psa10Avg: card.psa10Avg ?? null,
       rawHistory: card.rawHistory,
+      psa8History: card.psa8History,
       psa9History: card.psa9History,
       psa10History: card.psa10History,
       compsUpdatedAt: card.compsUpdatedAt,

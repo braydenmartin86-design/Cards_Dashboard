@@ -186,21 +186,26 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
 
   const aud = (v) => (Number(v) > 0 ? (currency === "USD" ? convertUsdToAud(Number(v)) : Math.round(Number(v) * 100) / 100) : null);
   const set = (id, key, v) => setValues({ ...values, [id]: { ...(values[id] || {}), [key]: v } });
+  // The PSA 9 price typed in, and the PSA 8 one on older cards.
+  function lowerPrices(c) {
+    const v = values[c.id] || {};
+    return Object.fromEntries([["psa8", usesPsa8(c) ? aud(v.psa8) : null], ["psa9", aud(v.psa9)]].filter(([, n]) => n != null));
+  }
   function save(c) {
     const v = values[c.id] || {};
     const psa10 = aud(v.psa10);
-    const psa9 = aud(v.psa9);
-    if (psa10 == null && psa9 == null) return;
-    if (psa10 == null) return noSales(c, psa9);
+    const lower = lowerPrices(c);
+    if (psa10 == null && !Object.keys(lower).length) return;
+    if (psa10 == null) return noSales(c, lower);
     // Only the PSA prices were checked, so the date on the raw price stays as it was.
-    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...cardWithCompValues(x, psa9 != null ? { psa9, psa10 } : { psa10 }, null, source), compsUpdatedAt: x.compsUpdatedAt, psaNoSalesAt: null, psaBelow: null } : x)));
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...cardWithCompValues(x, { ...lower, psa10 }, null, source), compsUpdatedAt: x.compsUpdatedAt, psaNoSalesAt: null, psaBelow: null } : x)));
     setSaved((s) => [c.id, ...s.filter((id) => id !== c.id)]);
     setValues({ ...values, [c.id]: undefined });
   }
-  // No PSA 10 sales. Keeps a PSA 9 price if there was one, and asks again when the next check is due.
-  function noSales(c, psa9) {
+  // No PSA 10 sales. Keeps any lower grade price typed in, and asks again when the next check is due.
+  function noSales(c, lower) {
     const today = new Date().toISOString().slice(0, 10);
-    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...(psa9 != null ? cardWithCompValues(x, { psa9 }, null, source) : x), compsUpdatedAt: x.compsUpdatedAt, psaNoSalesAt: today } : x)));
+    setCards((prev) => prev.map((x) => (x.id === c.id ? { ...(Object.keys(lower).length ? cardWithCompValues(x, lower, null, source) : x), compsUpdatedAt: x.compsUpdatedAt, psaNoSalesAt: today } : x)));
     setSaved((s) => [c.id, ...s.filter((id) => id !== c.id)]);
     setValues({ ...values, [c.id]: undefined });
   }
@@ -288,11 +293,12 @@ function PsaQuickCheck({ cards, setCards, compute, onSelect }) {
                 </span>
                 <HciSearchLink card={c} style={{ fontSize: 12, color: "#2FA89A" }}>Hobby Card Index</HciSearchLink>
                 <a href={ebaySoldUrl(`${text} PSA 10`)} target="_blank" rel="noopener noreferrer" style={{ fontSize: 12, color: "#2FA89A" }}>eBay sold</a>
+                {usesPsa8(c) && <input type="number" min="0" step="0.01" aria-label={`PSA 8 price for ${c.player}`} placeholder={`PSA 8 ${sign}`} value={v.psa8 || ""} onChange={(e) => set(c.id, "psa8", e.target.value)} onKeyDown={onKey} style={input} />}
                 <input type="number" min="0" step="0.01" aria-label={`PSA 9 price for ${c.player}`} placeholder={`PSA 9 ${sign}`} value={v.psa9 || ""} onChange={(e) => set(c.id, "psa9", e.target.value)} onKeyDown={onKey} style={input} />
                 <input type="number" min="0" step="0.01" aria-label={`PSA 10 price for ${c.player}`} placeholder={`PSA 10 ${sign}`} value={v.psa10 || ""} onChange={(e) => set(c.id, "psa10", e.target.value)} onKeyDown={onKey} style={input} />
-                <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "6px 12px" }} disabled={!(Number(v.psa10) > 0 || Number(v.psa9) > 0)} onClick={() => save(c)}>Save</button>
+                <button type="button" className="btnPrimary" style={{ fontSize: 12, padding: "6px 12px" }} disabled={!(Number(v.psa10) > 0 || Number(v.psa9) > 0 || Number(v.psa8) > 0)} onClick={() => save(c)}>Save</button>
                 {min != null && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`PSA 10 sells for less than that for ${c.player}`} onClick={() => tooLow(c, min)}>Under {inCurrency(min.skip)}</button>}
-                <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`No PSA sales for ${c.player}`} onClick={() => noSales(c, aud(v.psa9))}>No sales</button>
+                <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "6px 10px" }} aria-label={`No PSA sales for ${c.player}`} onClick={() => noSales(c, lowerPrices(c))}>No sales</button>
               </div>
             );
           })}
