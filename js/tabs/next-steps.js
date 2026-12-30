@@ -10,6 +10,50 @@ const NEXT_SMALL_PROFIT = 15; // below this, sells share one step
 const LOT_CARD_MAX = 5;
 const LOT_MIN_CARDS = 5;
 const PRICES_OLD_DAYS = 35;
+const PRICES_REMIND_DAYS = 28;
+const NEXT_DUES_KEY = "cardflip_ev_next_steps_due_v1"; // { stepId: "YYYY-MM-DD", or "" when its own date was removed }
+const NEXT_DUE_SOON_DAYS = 7; // from here a dated step goes ahead of the ranking
+const NEXT_WINDOW_DAYS = 14; // how far ahead a selling window or the end of a hold shows up
+const SELL_BY_BUFFER_DAYS = 7; // list this long before a selling window closes
+
+// ----- Due dates. Local calendar days, so nothing shifts by a day around midnight. -----
+const isoDay = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const dayPlus = (iso, n) => {
+  const [y, m, d] = iso.split("-").map(Number);
+  return isoDay(new Date(y, m - 1, d + n));
+};
+function daysUntil(iso) {
+  const [y, m, d] = iso.split("-").map(Number);
+  const now = new Date();
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
+}
+function dueLabel(iso) {
+  const n = daysUntil(iso);
+  const [y, m, d] = iso.split("-").map(Number);
+  const date = new Date(y, m - 1, d).toLocaleDateString("en-AU", { day: "numeric", month: "short", ...(y !== new Date().getFullYear() && Math.abs(n) > 90 ? { year: "numeric" } : {}) });
+  if (n < 0) return `Overdue: ${date}`;
+  return `Due ${date}${n === 0 ? " (today)" : n === 1 ? " (tomorrow)" : n <= 14 ? ` (${n} days)` : ""}`;
+}
+
+// The day to have a card listed by: a week before its sport's current selling window closes.
+function sellWindowCloses(sport) {
+  const now = new Date();
+  if (seasonActionForMonth(sport, now.getMonth()) !== "SELL") return null;
+  let months = 1;
+  while (months < 12 && seasonActionForMonth(sport, (now.getMonth() + months) % 12) === "SELL") months++;
+  if (months === 12) return null;
+  const end = isoDay(new Date(now.getFullYear(), now.getMonth() + months, 0));
+  const by = dayPlus(end, -SELL_BY_BUFFER_DAYS);
+  return daysUntil(by) < 0 ? end : by;
+}
+// The first day of its next selling window.
+function sellWindowOpens(sport) {
+  const season = seasonalSellCheck(sport);
+  if (!season || season.isGoodTiming || !season.nextSellMonth) return null;
+  const now = new Date();
+  const idx = SEASON_MONTHS.indexOf(season.nextSellMonth);
+  return isoDay(new Date(now.getFullYear() + (idx <= now.getMonth() ? 1 : 0), idx, 1));
+}
 
 const cardName = (c) => [c.player, c.card].filter(Boolean).join(" ");
 const profitText = (n) => (n >= 0 ? `about ${fmtMoney(n)} profit` : `a ${fmtMoney(-n)} loss`);
@@ -53,6 +97,19 @@ function nextSteps(cards, pokemonCards, postage) {
   for (const { raw, c, compute } of all) {
     const tab = c.sport === "Pokémon" ? "pokemon" : "portfolio";
     const vault = c.location === "ShipMyCards Vault" && c.grade && vaultRoute(c, ownGradeValue(c)).route === "consign" ? " Consign it from the vault, don't ship it home." : "";
+    // A hold you set yourself, at or near its review date.
+    if ((c.manualHold || c.holdReviewDue) && c.holdUntil && daysUntil(c.holdUntil) <= NEXT_WINDOW_DAYS) {
+      add({
+        id: `hold:${c.id}`,
+        icon: "📌",
+        title: `Review your hold on ${cardName(c)}${c.grade ? ` (${c.grade})` : ""}`,
+        why: `${c.holdNote ? `Your note: "${c.holdNote}". ` : ""}Open the card to keep holding it or go back to the app's advice.`,
+        worth: Math.max(0, currentMarketValue(c) || 0) * 0.1,
+        tab,
+        due: c.holdUntil,
+      });
+      continue;
+    }
     if (c.sellDecision === "Grade First" && c.gradeCall === "YES") {
       add({ id: `grade:${c.id}`, icon: "🔍", title: `Grade ${cardName(c)}`, why: "The grade call is YES. Check the corners, edges and centring under a light first.", worth: Math.max(0, Number(c.gradedEV) || 0), tab });
       continue;
@@ -78,7 +135,21 @@ function nextSteps(cards, pokemonCards, postage) {
       }
     }
     const wait = sellOrWait(c, listing);
-    if (wait && wait.verdict === "wait") continue;
+    if (wait && wait.verdict === "wait") {
+      const opens = sellWindowOpens(c.sport);
+      if (opens && daysUntil(opens) <= NEXT_WINDOW_DAYS && profit >= NEXT_SMALL_PROFIT) {
+        add({
+          id: `sell:${c.id}`,
+          icon: "💰",
+          title: `Get ${cardName(c)}${c.grade ? ` (${c.grade})` : ""} ready to list`,
+          why: `Its selling window opens soon. At today's ${fmtMoney(value)} value it's ${profitText(profit)}.${vault}`,
+          worth: profit,
+          tab,
+          due: opens,
+        });
+      }
+      continue;
+    }
     if (profit < NEXT_SMALL_PROFIT) {
       small.push({ c, profit });
       continue;
@@ -91,6 +162,7 @@ function nextSteps(cards, pokemonCards, postage) {
       why: `List it around ${fmtMoney(price)} with offers on. Sold at its ${fmtMoney(value)} value, that's ${profitText(profit)}${c.location === "ShipMyCards Vault" ? "" : " before postage"}.${listing.lowConfidence ? " The price is a weak one, so check recent sales first." : ""}${vault}`,
       worth: profit,
       tab,
+      due: sellWindowCloses(c.sport),
     });
   }
 
@@ -117,6 +189,7 @@ function nextSteps(cards, pokemonCards, postage) {
       why: `They're worth about ${fmtMoney(box.boxValue)} and the box costs about ${fmtMoney(box.cost)}. Business Summary lists which ones. Get a real postage quote first.`,
       worth: box.boxValue * 0.15,
       tab: "taxsummary",
+      due: box.window ? isoDay(box.window.by) : null,
     });
   }
 
@@ -143,20 +216,24 @@ function nextSteps(cards, pokemonCards, postage) {
   }
 
   // Everything above leans on prices, so old ones come first.
-  const ages = all
+  const importDates = all
     .filter((x) => ["Raw", "Graded", "Listed"].includes(x.c.status))
-    .map((x) => x.raw.priceInfo && Object.values(x.raw.priceInfo).filter((i) => i && i.source === "hci" && i.date).map((i) => daysSincePrice(i.date)))
+    .map((x) => x.raw.priceInfo && Object.values(x.raw.priceInfo).filter((i) => i && i.source === "hci" && i.date).map((i) => String(i.date).slice(0, 10)))
     .flat()
-    .filter((n) => n != null && !isNaN(n));
-  const newest = ages.length ? Math.min(...ages) : null;
-  if (newest == null || newest >= PRICES_OLD_DAYS) {
+    .filter((d) => /^\d{4}-\d\d-\d\d$/.test(d || ""))
+    .sort();
+  const lastImport = importDates.length ? importDates[importDates.length - 1] : null;
+  const newest = lastImport ? Math.max(0, -daysUntil(lastImport)) : null;
+  if (newest == null || newest >= PRICES_REMIND_DAYS) {
     add({
       id: "import",
       icon: "⬇️",
       title: "Import your Hobby Card Index prices",
-      why: newest == null ? "Nothing has been imported yet, so there's little to base decisions on." : `Your last import is ${newest} days old. Do this first, because the rest of this list uses those prices.`,
-      worth: Infinity,
+      why: newest == null ? "Nothing has been imported yet, so there's little to base decisions on." : `Your last import is ${newest} days old. The rest of this list uses those prices.`,
+      // It leads only once prices are actually old.
+      worth: newest == null || newest >= PRICES_OLD_DAYS ? Infinity : 0,
       tab: "portfolio",
+      due: lastImport ? dayPlus(lastImport, PRICES_OLD_DAYS) : null,
     });
   }
   return steps.sort((a, b) => b.worth - a.worth);
@@ -164,13 +241,23 @@ function nextSteps(cards, pokemonCards, postage) {
 
 function NextSteps({ cards, pokemonCards, setTab }) {
   const [aside, setAside] = useState({});
+  const [dues, setDues] = useState({});
+  const [editing, setEditing] = useState(null); // { id, date } of the step whose date is being changed
   const [showAll, setShowAll] = useState(false);
   const [postage, setPostage] = useState(PLANNER_DEFAULTS.shipHomeCost);
   useEffect(() => {
     storageGet(NEXT_STEPS_KEY).then((s) => s && typeof s === "object" && setAside(s));
+    storageGet(NEXT_DUES_KEY).then((s) => s && typeof s === "object" && setDues(s));
     storageGet(BUDGET_STORAGE_KEY).then((b) => b && b.planner && b.planner.shipHomeCost != null && setPostage(b.planner.shipHomeCost));
   }, []);
-  const steps = useMemo(() => nextSteps(cards, pokemonCards, postage), [cards, pokemonCards, postage]);
+  const ranked = useMemo(() => nextSteps(cards, pokemonCards, postage), [cards, pokemonCards, postage]);
+  // Your own date beats the app's. Anything overdue or due this week comes first, soonest at the top;
+  // the rest stay in money order.
+  const steps = useMemo(() => {
+    const dated = ranked.map((s) => ({ ...s, due: dues[s.id] !== undefined ? dues[s.id] || null : s.due || null }));
+    const soon = (s) => Boolean(s.due) && daysUntil(s.due) <= NEXT_DUE_SOON_DAYS;
+    return [...dated.filter(soon).sort((a, b) => a.due.localeCompare(b.due)), ...dated.filter((s) => !soon(s))];
+  }, [ranked, dues]);
   const isAside = (s) => aside[s.id] && (Date.now() - new Date(aside[s.id]).getTime()) / 86400000 < NEXT_STEPS_HIDE_DAYS;
   const open = steps.filter((s) => !isAside(s));
   const hidden = steps.length - open.length;
@@ -179,7 +266,19 @@ function NextSteps({ cards, pokemonCards, setTab }) {
     setAside(next);
     storageSet(NEXT_STEPS_KEY, next);
   }
+  function setDue(id, date) {
+    // Dates for steps that are gone (card sold, say) are dropped, so the list never grows.
+    const live = new Set(ranked.map((s) => s.id));
+    const next = { ...Object.fromEntries(Object.entries(dues).filter(([k]) => live.has(k))), [id]: date };
+    setDues(next);
+    storageSet(NEXT_DUES_KEY, next);
+  }
   function putAside(id) {
+    if (dues[id]) {
+      const { [id]: _done, ...left } = dues;
+      setDues(left);
+      storageSet(NEXT_DUES_KEY, left);
+    }
     // Old entries are dropped here, so the list never grows.
     const kept = Object.fromEntries(Object.entries(aside).filter(([, d]) => (Date.now() - new Date(d).getTime()) / 86400000 < NEXT_STEPS_HIDE_DAYS));
     save({ ...kept, [id]: new Date().toISOString() });
@@ -194,9 +293,21 @@ function NextSteps({ cards, pokemonCards, setTab }) {
           <div style={{ flex: "1 1 260px", minWidth: 0 }}>
             <div style={{ fontSize: 13.5, fontWeight: 600, color: "#EDEAE1" }}>{i + 1}. {s.icon} {s.title}</div>
             <div style={{ fontSize: 12.5, color: "#A7ADBB", lineHeight: 1.55, marginTop: 2 }}>{s.why}</div>
+            {s.due && !(editing && editing.id === s.id) && (
+              <div style={{ fontSize: 12, fontWeight: 700, marginTop: 4, color: daysUntil(s.due) < 0 ? "#E38A73" : daysUntil(s.due) <= NEXT_DUE_SOON_DAYS ? "#DCB539" : "#8B90A0" }}>📅 {dueLabel(s.due)}</div>
+            )}
+            {editing && editing.id === s.id && (
+              <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
+                <input type="date" aria-label={`Due date for ${s.title}`} value={editing.date} onChange={(e) => setEditing({ id: s.id, date: e.target.value })} style={{ width: 150, fontSize: 12.5, padding: "5px 8px" }} />
+                <button type="button" className="btnPrimary" disabled={!/^20\d\d-/.test(editing.date)} style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => { setDue(s.id, editing.date); setEditing(null); }}>Save</button>
+                {s.due && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => { setDue(s.id, ""); setEditing(null); }}>Remove date</button>}
+                <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => setEditing(null)}>Cancel</button>
+              </div>
+            )}
           </div>
-          <div style={{ display: "flex", gap: 6 }}>
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
             <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => setTab(s.tab)}>Open</button>
+            {!(editing && editing.id === s.id) && <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} onClick={() => setEditing({ id: s.id, date: s.due || "" })}>{s.due ? "Change date" : "Add date"}</button>}
             <button type="button" className="btnSecondary" style={{ fontSize: 12, padding: "5px 12px" }} title={`Hides it for ${NEXT_STEPS_HIDE_DAYS} days`} onClick={() => putAside(s.id)}>Done / not now</button>
           </div>
         </div>
