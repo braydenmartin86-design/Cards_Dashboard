@@ -349,10 +349,15 @@ function BuyGradePhotoCheck({ target, onUpdate }) {
   const [expanded, setExpanded] = useState(false);
 
   async function handleFiles(fileList) {
+    setError(null);
     const files = Array.from(fileList).slice(0, 4 - images.length);
     for (const file of files) {
-      const base64 = await fileToBase64(file);
-      setImages((prev) => [...prev, { name: file.name, base64, mediaType: file.type || "image/jpeg", previewUrl: URL.createObjectURL(file) }]);
+      try {
+        const base64 = await fileToBase64(file);
+        setImages((prev) => [...prev, { name: file.name, base64, previewUrl: `data:image/jpeg;base64,${base64}` }]);
+      } catch (e) {
+        setError(`"${file.name}" couldn't be opened here. Use a JPG or PNG, or take a screenshot of the photo.`);
+      }
     }
   }
 
@@ -365,17 +370,11 @@ function BuyGradePhotoCheck({ target, onUpdate }) {
     setAnalyzing(true);
     setError(null);
     try {
-      const content = [
-        ...images.map((img) => ({ type: "image", source: { type: "base64", media_type: img.mediaType, data: img.base64 } })),
-        { type: "text", text: GRADE_CHECK_PROMPT },
-      ];
-     const firstImage = images[0];
-      const parsed = await callGeminiAi(GRADE_CHECK_PROMPT, firstImage.base64, firstImage.mediaType);
-      onUpdate(target.id, { gradeAnalysis: parsed });
+      onUpdate(target.id, { gradeAnalysis: await gradeFromPhotos(images) });
       setImages([]);
     } catch (e) {
       console.error(e);
-      setError("Couldn't analyze the photo(s) — try again, or with clearer/brighter images.");
+      setError(gradeScanError(e));
     } finally {
       setAnalyzing(false);
     }
@@ -411,20 +410,21 @@ function BuyGradePhotoCheck({ target, onUpdate }) {
         <div style={{ marginTop: analysis ? 10 : 0 }}>
           <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
             {images.map((img, i) => (
-              <div key={i} style={{ position: "relative", width: 56, height: 56, borderRadius: 6, overflow: "hidden", border: "1px solid #2C303B" }}>
+              <div key={i} style={{ position: "relative", width: 68, height: 68, borderRadius: 6, overflow: "hidden", border: "1px solid #2C303B" }}>
                 <img src={img.previewUrl} alt={img.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
                 <div onClick={() => removeImage(i)} style={{ position: "absolute", top: 1, right: 1, background: "#14161Cdd", borderRadius: 999, padding: 1, cursor: "pointer" }}>
-                  <X size={10} color="#EDEAE1" />
+                  <span role="button" aria-label="Remove photo" style={{ display: "block", width: 16, textAlign: "center", fontSize: 13, lineHeight: "16px", color: "#EDEAE1" }}>×</span>
                 </div>
               </div>
             ))}
             {images.length < 4 && (
-              <label style={{ width: 56, height: 56, borderRadius: 6, border: "1px dashed #333844", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#6B7180" }}>
-                <Plus size={16} />
-                <input type="file" accept="image/*" multiple style={{ display: "none" }} onChange={(e) => handleFiles(e.target.files)} />
+              <label style={{ width: 68, height: 68, borderRadius: 6, border: "1px dashed #333844", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#6B7180" }}>
+                <span style={{ fontSize: 11.5, fontWeight: 600, color: "#C6CAD4", textAlign: "center", lineHeight: 1.3 }}>+ Add<br />photo</span>
+                <input type="file" accept="image/*" multiple style={{ display: "none" }} onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
               </label>
             )}
           </div>
+          <div style={{ fontSize: 11, color: "#8B90A0", marginBottom: 8 }}>Add the front and back, up to 4 photos.</div>
           <button className="btnPrimary" onClick={analyze} disabled={images.length === 0 || analyzing} style={{ fontSize: 12, padding: "6px 12px", opacity: images.length === 0 || analyzing ? 0.5 : 1 }}>
             {analyzing ? "Analyzing…" : "Analyze grade"}
           </button>
