@@ -262,9 +262,10 @@ const GAP_ZONE_STYLE = {
   "NO-BUY": { color: "#B4472E", label: "🔴 No-buy zone" },
 };
 
-const BUY_DECISION_COLOR = { BUY: "#4E8B6B", "BUY TO HOLD": "#5C9BD1", OFFER: "#2FA89A", "SMALL PROFIT": "#C9A227", PASS: "#B4472E" };
+const BUY_DECISION_COLOR = { BUY: "#4E8B6B", "BUY TO HOLD": "#5C9BD1", "BUY TO GRADE": "#8B6FD6", OFFER: "#2FA89A", "SMALL PROFIT": "#C9A227", PASS: "#B4472E" };
 const buyDecisionColor = (t) => BUY_DECISION_COLOR[t.decision] || "#5C6270";
-const maxPriceLabel = (t) => (t.fixedPrice ? "Most to pay" : "Max snipe bid (ceiling)");
+const maxPrice = (t) => (t.decision === "BUY TO GRADE" ? t.gradeMax : t.maxSnipeBid);
+const maxPriceLabel = (t) => (t.decision === "BUY TO GRADE" ? "Most to pay to grade" : t.fixedPrice ? "Most to pay" : "Max snipe bid (ceiling)");
 
 // One or two plain sentences on why the card got its call.
 function buyReason(t) {
@@ -274,15 +275,17 @@ function buyReason(t) {
   const word = t.fixedPrice ? "asking price" : "current bid";
   if (t.decision === "BUY") return price > 0 ? `At this ${word} it should make at least 20%.` : `Worth it up to ${max}.`;
   if (t.decision === "BUY TO HOLD") return price > 0 ? "A fair price if you believe in the player. There's no profit in it today." : `A fair price to hold at up to ${max}.`;
+  if (t.decision === "BUY TO GRADE") return `Too dear to sell raw, but worth buying to grade at up to ${fmtMoney(t.gradeMax)}.`;
   if (t.decision === "OFFER" && t.forHold) return "Above market price, so try an offer before paying it.";
   if (t.decision === "OFFER") return "Too dear at the asking price, but worth an offer.";
   if (t.decision === "SMALL PROFIT")
     return `Only about ${fmtMoney(t.estProfit)} profit, so one small surprise wipes it out. Best for cards that sell often. ${max} or less makes it a BUY.`;
+  const gradeHint = t.gradePlan && !t.gradeAnalysis ? " It might be worth buying to grade, so run Check grade from photos below." : "";
   if (t.forHold && t.passReason === "price" && !t.takesOffers) return `That's more than the card sells for once postage is added. ${max} is the most to pay, even to hold.`;
   if (t.passReason === "costs") return "Postage and fees cost more than this card is worth.";
-  if (t.passReason === "budget") return `The numbers could work, but not within your ${fmtMoney(Number(t.maxBudget))} max budget for this card. Raise the budget below if you're happy to spend more.`;
-  if (t.takesOffers) return `You'd need it for about ${fmtMoney(Math.min(t.maxSnipeBid, Number(t.maxBudget) > 0 ? Number(t.maxBudget) : Infinity))}, too far under the asking price for an offer to be worth sending.`;
-  return t.fixedPrice ? `It would need to drop to ${max}. Save it on eBay and watch for a price cut or an offer from the seller.` : `The bid is already past what leaves a profit. ${max} was the most to pay.`;
+  if (t.passReason === "budget") return `The numbers could work, but not within your ${fmtMoney(Number(t.maxBudget))} max budget for this card. Raise the budget below if you're happy to spend more.${gradeHint}`;
+  if (t.takesOffers) return `You'd need it for about ${fmtMoney(Math.min(t.maxSnipeBid, Number(t.maxBudget) > 0 ? Number(t.maxBudget) : Infinity))}, too far under the asking price for an offer to be worth sending.${gradeHint}`;
+  return t.fixedPrice ? `They're asking ${fmtMoney(price)}. To sell it raw for 20% profit, you'd need it for ${max} or less.${gradeHint || " Save it on eBay and watch for a price cut."}` : `The bid is already past what leaves a profit. ${max} was the most to pay.`;
 }
 
 // For cards bought to hold: what has to happen for it to pay off.
@@ -296,6 +299,34 @@ function BuyHoldBox({ t }) {
     </div>
   );
 }
+// For cards bought to grade: the whole spend, and what each result would mean.
+function BuyGradeBox({ t }) {
+  if (t.decision !== "BUY TO GRADE") return null;
+  const spend = t.gradePrice + (Number(t.shipping) || 0) + t.holdingFee + t.gradeFee;
+  return (
+    <div style={{ border: "1px solid #8B6FD666", borderRadius: 8, padding: "10px 12px", background: "#8B6FD612", marginBottom: 10, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.55 }}>
+      <b style={{ color: "#EDEAE1" }}>You'd spend about {fmtMoney(spend)} in total</b>, including {fmtMoney(t.gradeFee)} for grading.
+      <div>{gradeRiskText(t)}</div>
+      <div style={{ fontSize: 11.5, color: "#8B90A0" }}>The chances come from listing photos, which hide flaws. Look closely at the corners, edges and surface before you buy.</div>
+    </div>
+  );
+}
+// Why the grading call isn't a plain YES, or how sure a YES is.
+function gradeRiskText(t) {
+  if (t.gradedEVBuy == null || !t.gradeOdds) return "";
+  const pc = (n) => `${Math.round(n * 100)}%`;
+  const eight = t.psa8GGRBuy;
+  const parts = [];
+  if (t.gradeCallBuy === "HIGH RISK") {
+    if (eight != null && eight < 0) parts.push(`High risk because an 8 loses about ${fmtMoney(-eight)}.`);
+    else if (t.psa9GGRBuy != null && t.psa9GGRBuy < 0) parts.push(`High risk because a 9 loses about ${fmtMoney(-t.psa9GGRBuy)}.`);
+    else if (eight != null) parts.push("High risk because an 8 makes less than selling it raw.");
+  }
+  if (t.psa10GGRBuy != null && t.gradedNoTens != null && t.gradedEVBuy > 0 && t.gradedNoTens < t.gradedEVBuy * 0.5)
+    parts.push(`Most of the ${fmtMoney(t.gradedEVBuy)} average comes from a ${pc(t.gradeOdds.psa10Prob)} chance of a 10. Without any 10s, the average is ${t.gradedNoTens >= 0 ? `about ${fmtMoney(t.gradedNoTens)} profit` : `a ${fmtMoney(-t.gradedNoTens)} loss`}.`);
+  return parts.join(" ");
+}
+
 function BuyForPicker({ value, onChange }) {
   return (
     <Field label="Why are you buying it?">
@@ -564,8 +595,8 @@ function BuyRow({ t, onClick }) {
       {t.marketPrice > 0 ? (
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
           <MiniStat label="Market price" value={fmtMoney(t.marketPrice)} />
-          <MiniStat label={maxPriceLabel(t)} value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
-          <MiniStat label={hasActual ? "Actual profit" : t.forHold ? "If sold now" : "Est. profit"} value={fmtMoney(hasActual ? t.actualProfit : t.estProfit)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
+          <MiniStat label={maxPriceLabel(t)} value={fmtMoney(maxPrice(t))} color="#C9A227" emphasis />
+          <MiniStat label={hasActual ? "Actual profit" : t.decision === "BUY TO GRADE" ? "If sold raw" : t.forHold ? "If sold now" : "Est. profit"} value={fmtMoney(hasActual ? t.actualProfit : t.estProfit)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
           <MiniStat label={hasActual ? "Actual ROI %" : "ROI %"} value={fmtPct(hasActual ? t.actualROIPct : t.roiPct)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
         </div>
       ) : (
@@ -597,7 +628,7 @@ function BuyCostLine({ t }) {
       {postageMissing(t) ? (
         <div style={{ color: "#C9A227" }}>⚠️ No postage entered, so these numbers look better than they are. Add it below, or 0 if it's free.</div>
       ) : (
-        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already allowed for. {t.forHold ? `The most to pay is market price, less if postage is high (${fmtMoney(t.maxSnipeBid)} here).` : `Paying the ${fmtMoney(t.maxSnipeBid)} maximum still leaves about 20% profit if it sells at the expected price.`}</div>
+        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already allowed for. {t.decision === "BUY TO GRADE" ? `If you decide not to grade it, ${fmtMoney(t.maxSnipeBid)} is the most to pay.` : t.forHold ? `The most to pay is market price, less if postage is high (${fmtMoney(t.maxSnipeBid)} here).` : `Paying the ${fmtMoney(t.maxSnipeBid)} maximum still leaves about 20% profit if it sells at the expected price.`}</div>
       )}
     </div>
   );
@@ -659,6 +690,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         )}
         {t.decision && <div style={{ fontSize: 13, color: "#C6CAD4", lineHeight: 1.5, marginBottom: 10 }}>{buyReason(t)}</div>}
         <BuyHoldBox t={t} />
+        <BuyGradeBox t={t} />
         <BuyOfferBox t={t} onSent={(amount) => onUpdate(t.id, { biddingStatus: "Offer Sent", paidAmount: amount })} />
 
         {justPromoted && (
@@ -670,8 +702,8 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         {t.marketPrice > 0 ? (
           <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 6 }}>
             <MiniStat label="Market price" value={fmtMoney(t.marketPrice)} />
-            <MiniStat label={maxPriceLabel(t)} value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
-            <MiniStat label={t.forHold ? "If sold now" : "Est. profit"} value={fmtMoney(t.estProfit)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
+            <MiniStat label={maxPriceLabel(t)} value={fmtMoney(maxPrice(t))} color="#C9A227" emphasis />
+            <MiniStat label={t.decision === "BUY TO GRADE" ? "If sold raw" : t.forHold ? "If sold now" : "Est. profit"} value={fmtMoney(t.estProfit)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
             <MiniStat label="ROI %" value={fmtPct(t.roiPct)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
           </div>
         ) : (
@@ -762,8 +794,9 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
               )}
             </div>
             <div style={{ fontSize: 10.5, color: "#6B7180", marginBottom: 8 }}>
-              Costed at the most you should pay ({fmtMoney(t.maxSnipeBid)}), not the {t.fixedPrice ? "asking price" : "current bid, since bids climb before close"}.
+              {t.fixedPrice && Number(t.currentBid) > 0 ? `Costed at the asking price of ${fmtMoney(t.gradePrice)}, plus postage and grading.` : `Costed at the most you should pay (${fmtMoney(t.gradePrice)}), plus postage and grading.`}
             </div>
+            {t.decision !== "BUY TO GRADE" && gradeRiskText(t) && <div style={{ fontSize: 12, color: "#C6CAD4", marginBottom: 8, lineHeight: 1.5 }}>{gradeRiskText(t)}</div>}
             {t.gradeAnalysis && (
               <div style={{ fontSize: 10.5, color: "#8B6FD6", marginBottom: 8 }}>
                 Using your photo check's actual grade probabilities, not the flat default.
@@ -1199,11 +1232,12 @@ function BuyModal({ onClose, onSave }) {
             {preview.marketPrice > 0 ? (
               <>
                 <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>
-                  <MiniStat label={maxPriceLabel(preview)} value={fmtMoney(preview.maxSnipeBid)} color="#C9A227" emphasis />
+                  <MiniStat label={maxPriceLabel(preview)} value={fmtMoney(maxPrice(preview))} color="#C9A227" emphasis />
                   <MiniStat label="Decision" value={preview.decision || "—"} color={buyDecisionColor(preview)} emphasis />
                 </div>
                 <div style={{ fontSize: 12.5, color: "#C6CAD4", marginBottom: 8, lineHeight: 1.5 }}>{buyReason(preview)}</div>
                 <BuyHoldBox t={preview} />
+                <BuyGradeBox t={preview} />
                 <BuyOfferBox t={preview} />
                 {form.rawGraded === "Raw" && (preview.rawGGRBuy != null || preview.gradedEVBuy != null) && (
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>

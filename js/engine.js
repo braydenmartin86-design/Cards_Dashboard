@@ -1185,15 +1185,56 @@ function computeBuy(b) {
   const offer = takesOffers && marketPrice > 0 && currentBid > 0
     ? offerPlan(currentBid, affordable, forHold ? affordable : Math.min(budgetLimit, Math.floor((breakevenBid / (1 + BUY_SMALL_ROI)) * 100) / 100))
     : null;
+  // Worth grading after buying? ONLY calculated for RAW cards
+  let rawGGRBuy = null, psa8GGRBuy = null, psa9GGRBuy = null, psa10GGRBuy = null, gradedEVBuy = null, gradeCallBuy = null;
+  let gradeMax = 0, gradedNoTens = null, gradePlan = false, gradeOdds = null;
+  const gradePrice = fixedPrice && currentBid > 0 ? currentBid : maxSnipeBid;
+  const gCost = gradingCost(b.gradingService, Math.max(psa9Avg || 0, psa10Avg || 0));
+
+  if (b.rawGraded === "Raw" && b.gradingService !== "None") {
+    // At the asking price when there is one. An auction uses the max, since bids climb.
+    const costBasis = gradePrice + shipping + holdingFee;
+    rawGGRBuy = rawAvg != null ? rawAvg * (1 - fees) - costBasis : null;
+    psa8GGRBuy = psa8Avg != null ? psa8Avg * (1 - fees) - costBasis - gCost : null;
+    psa9GGRBuy = psa9Avg != null ? psa9Avg * (1 - fees) - costBasis - gCost : null;
+    psa10GGRBuy = psa10Avg != null ? psa10Avg * (1 - fees) - costBasis - gCost : null;
+
+    if (psa9GGRBuy != null || psa10GGRBuy != null) {
+      // Every outcome counts, including coming back under a 9: the fee is still paid.
+      const odds = b.gradeAnalysis || (() => { const d = gradeRatesFor(b); return { psa10Prob: d.p10, psa9Prob: d.p9, belowProb: Math.max(0, 1 - d.p10 - d.p9) }; })();
+      const nine = psa9Avg ?? estimatePsa9({ psa10Avg, rawAvg }) ?? 0;
+      const expected = (psa10Avg ?? nine) * odds.psa10Prob + nine * odds.psa9Prob + belowNineValue(b, rawAvg ?? 0, psa8Avg, 1) * odds.belowProb;
+      gradedEVBuy = expected * (1 - fees) - costBasis - gCost;
+      // The same average if every 10 came back a 9. One rare 10 can carry the whole average, so buying
+      // to grade has to stand up without it.
+      const noTens = nine * (odds.psa10Prob + odds.psa9Prob) + belowNineValue(b, rawAvg ?? 0, psa8Avg, 1) * odds.belowProb;
+      // PSA only moves a card up to a dearer level if it comes back worth more, so this uses the 9's fee.
+      const feeNoTens = gradingCost(b.gradingService, Math.max(psa9Avg || 0, psa8Avg || 0, rawAvg || 0));
+      gradedNoTens = noTens * (1 - fees) - costBasis - feeNoTens;
+      gradeOdds = odds;
+      const extras = shipping + holdingFee + gCost;
+      // Real prices only, and never more than the raw card sells for.
+      if (gCost > 0 && psa9Avg != null && psa10Avg != null && rawAvg != null)
+        gradeMax = Math.max(0, Math.floor(Math.min((expected * (1 - fees)) / (1 + BUY_MIN_ROI) - extras, noTens * (1 - fees) - (shipping + holdingFee + feeNoTens), rawAvg) * 100) / 100);
+      if (psa10GGRBuy >= 20 && psa9GGRBuy >= 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "YES";
+      if (gradeCallBuy === "YES" && psa8GGRBuy != null && psa8GGRBuy < (rawGGRBuy ?? 0)) gradeCallBuy = "HIGH RISK";
+      else if (gradeCallBuy == null && psa10GGRBuy >= 20 && psa9GGRBuy >= -10 && psa9GGRBuy < 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "HIGH RISK";
+      else if (gradeCallBuy == null) gradeCallBuy = "NO";
+    }
+  }
+
+  gradePlan = gradeMax > 0 && currentBid > 0 && currentBid <= gradeMax && currentBid <= budgetLimit && gradeCallBuy !== "NO";
+
   let decision = null;
   let passReason = null;
   if (marketPrice > 0) {
     const clears = (min) => estProfit > 0 && roiPct != null && roiPct >= min - 1e-9;
-    if (maxSnipeBid <= 0) {
+    if (maxSnipeBid <= 0 && !(gradePlan && b.gradeAnalysis)) {
       decision = "PASS";
       passReason = "costs";
     } else if (clears(BUY_MIN_ROI) && referenceBid <= budgetLimit) decision = "BUY";
     else if (forHold && referenceBid <= maxSnipeBid && referenceBid <= budgetLimit) decision = "BUY TO HOLD";
+    else if (gradePlan && b.gradeAnalysis) decision = "BUY TO GRADE";
     else if (offer && !offer.askIsFine) decision = "OFFER";
     else if (!forHold && clears(BUY_SMALL_ROI) && referenceBid <= budgetLimit) decision = "SMALL PROFIT";
     else {
@@ -1209,30 +1250,6 @@ function computeBuy(b) {
   const netNow = marketPrice * (1 - fees);
   const riseToEven = forHold && netNow > 0 ? Math.max(0, allIn / netNow - 1) : null;
   const riseToProfit = forHold && netNow > 0 ? Math.max(0, (allIn * (1 + BUY_MIN_ROI)) / netNow - 1) : null;
-
-  // Worth grading after buying? ONLY calculated for RAW cards
-  let rawGGRBuy = null, psa8GGRBuy = null, psa9GGRBuy = null, psa10GGRBuy = null, gradedEVBuy = null, gradeCallBuy = null;
-  const gCost = gradingCost(b.gradingService, Math.max(psa9Avg || 0, psa10Avg || 0));
-
-  if (b.rawGraded === "Raw" && b.gradingService !== "None") {
-    const costBasis = maxSnipeBid + shipping + holdingFee;
-    rawGGRBuy = rawAvg != null ? rawAvg * (1 - fees) - costBasis : null;
-    psa8GGRBuy = psa8Avg != null ? psa8Avg * (1 - fees) - costBasis - gCost : null;
-    psa9GGRBuy = psa9Avg != null ? psa9Avg * (1 - fees) - costBasis - gCost : null;
-    psa10GGRBuy = psa10Avg != null ? psa10Avg * (1 - fees) - costBasis - gCost : null;
-
-    if (psa9GGRBuy != null || psa10GGRBuy != null) {
-      // Every outcome counts, including coming back under a 9: the fee is still paid.
-      const odds = b.gradeAnalysis || (() => { const d = gradeRatesFor(b); return { psa10Prob: d.p10, psa9Prob: d.p9, belowProb: Math.max(0, 1 - d.p10 - d.p9) }; })();
-      const nine = psa9Avg ?? estimatePsa9({ psa10Avg, rawAvg }) ?? 0;
-      const expected = (psa10Avg ?? nine) * odds.psa10Prob + nine * odds.psa9Prob + belowNineValue(b, rawAvg ?? 0, psa8Avg, 1) * odds.belowProb;
-      gradedEVBuy = expected * (1 - fees) - costBasis - gCost;
-      if (psa10GGRBuy >= 20 && psa9GGRBuy >= 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "YES";
-      if (gradeCallBuy === "YES" && psa8GGRBuy != null && psa8GGRBuy < (rawGGRBuy ?? 0)) gradeCallBuy = "HIGH RISK";
-      else if (gradeCallBuy == null && psa10GGRBuy >= 20 && psa9GGRBuy >= -10 && psa9GGRBuy < 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "HIGH RISK";
-      else if (gradeCallBuy == null) gradeCallBuy = "NO";
-    }
-  }
 
   const gradeDecision =
     b.rawGraded === "Raw"
@@ -1290,6 +1307,12 @@ function computeBuy(b) {
     psa10GGRBuy,
     gradedEVBuy,
     gradeCallBuy,
+    gradeOdds,
+    gradedNoTens,
+    gradeMax,
+    gradePrice,
+    gradeFee: gCost,
+    gradePlan,
     percentGap,
     gapZone,
     budgetCap,
