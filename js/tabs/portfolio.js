@@ -485,6 +485,21 @@ function CardValuePanel({ card, computed, onUpdate }) {
 }
 
 // Raw cards only: what grading could do. Without prices you can trust it says so in one box.
+// Says what chances an older card is being given, and why.
+function OlderOddsNote({ card }) {
+  if (!olderRates(card)) return null;
+  const o = gradeOddsFor(card);
+  const pc = (n) => `${Math.round(n * 100)}%`;
+  const chances = `${pc(o.p10)} for a 10 and ${pc(o.p9)} for a 9`;
+  const year = cardYear(card);
+  const text =
+    o.source === "Set gem rate" ? null
+    : o.source === "Grade Check photo"
+      ? o.limited ? `The photo check gave ${pc(o.photo.p10)} for a 10 and ${pc(o.photo.p9)} for a 9. That's generous for ${year ? `a ${year} card` : "an older card"}, so the sums use ${chances}.` : null
+      : `The older a card is, the harder it is to grade well. ${year ? `For ${year}, this` : "This"} guesses ${chances}. Add its gem rate for better odds.`;
+  return text ? <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>{text}</div> : null;
+}
+
 // Turns the PSA 8 price on or off for one card, whatever year it's from.
 function Psa8Toggle({ card, onChange }) {
   const on = usesPsa8(card);
@@ -546,7 +561,7 @@ function GradingOutlook({ card, computed, onUpdate }) {
         <MiniStat label="Grade it?" value={computed.gradeCall} color={computed.gradeCall === "YES" ? "#4E8B6B" : computed.gradeCall === "HIGH RISK" ? "#C9A227" : "#8B90A0"} />
       </div>
       {est && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>The PSA 9 price is a guess of {fmtMoney(computed.psa9Estimate)}: about 35% of the PSA 10 price. Add real PSA 9 sales with Update Comps to replace it.</div>}
-      {usesPsa8(card) && !card.gradeAnalysis && (card.setGemRate === "" || card.setGemRate == null) && <div style={{ fontSize: 11.5, color: "#C9A227", marginBottom: 10, lineHeight: 1.5 }}>Older cards rarely get a 10, so this guesses a 10% chance of a 10 and 35% of a 9. Add a gem rate or run a Grade Check for better odds.</div>}
+      <OlderOddsNote card={card} />
       <GradingChoicesPanel card={card} computed={computed} onUpdate={onUpdate} />
     </>
   );

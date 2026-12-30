@@ -23,6 +23,7 @@ function newBuyTarget() {
     psa9Sale2: "",
     psa10Sale1: "",
     psa10Sale2: "",
+    setGemRate: "",
     gradingService: "PSA via Australia",
     psa10Prob: 0.35,
     psa9Prob: 0.45,
@@ -478,7 +479,7 @@ function BuyGradePhotoCheck({ target, onUpdate }) {
     setAnalyzing(true);
     setError(null);
     try {
-      onUpdate(target.id, { gradeAnalysis: await gradeFromPhotos(images) });
+      onUpdate(target.id, { gradeAnalysis: await gradeFromPhotos(images, target) });
       setImages([]);
     } catch (e) {
       console.error(e);
@@ -544,7 +545,7 @@ function BuyGradePhotoCheck({ target, onUpdate }) {
           )}
           {analysis && (
             <div style={{ fontSize: 11, color: "#8B90A0", marginTop: 10, lineHeight: 1.6 }}>
-              {analysis.summary} Chances: PSA 10 {fmtPct(analysis.psa10Prob)} · PSA 9 {fmtPct(analysis.psa9Prob)} · below {fmtPct(analysis.belowProb)}.
+              {analysis.summary} Chances from the photo: PSA 10 {fmtPct(analysis.psa10Prob)} · PSA 9 {fmtPct(analysis.psa9Prob)} · below {fmtPct(analysis.belowProb)}.
               {analysis.keyIssues?.length > 0 && <> Flagged: {analysis.keyIssues.join(" · ")}.</>}
             </div>
           )}
@@ -771,6 +772,14 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
           </Field>
         </div>
 
+        {t.rawGraded === "Raw" && t.gradingService !== "None" && (
+          <div style={{ marginBottom: 10 }}>
+            <Field label="Gem rate % (optional)">
+              <input type="number" min="0" max="100" step="0.1" placeholder="e.g. 15" value={t.setGemRate ?? ""} onChange={(e) => onUpdate(t.id, { setGemRate: e.target.value })} style={{ width: 130 }} />
+            </Field>
+            <div style={{ fontSize: 11.5, color: "#8B90A0", marginTop: 3 }}>The share of this card that PSA gives a 10. GemRate or CardWire list it.</div>
+          </div>
+        )}
         {t.rawGraded === "Raw" && <BuyGradePhotoCheck target={t} onUpdate={onUpdate} />}
 
         {t.rawGraded === "Raw" && (t.rawAvg != null || t.psa9Avg != null || t.psa10Avg != null) ? (
@@ -797,9 +806,9 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
               {t.fixedPrice && Number(t.currentBid) > 0 ? `Costed at the asking price of ${fmtMoney(t.gradePrice)}, plus postage and grading.` : `Costed at the most you should pay (${fmtMoney(t.gradePrice)}), plus postage and grading.`}
             </div>
             {t.decision !== "BUY TO GRADE" && gradeRiskText(t) && <div style={{ fontSize: 12, color: "#C6CAD4", marginBottom: 8, lineHeight: 1.5 }}>{gradeRiskText(t)}</div>}
-            {t.gradeAnalysis && (
-              <div style={{ fontSize: 10.5, color: "#8B6FD6", marginBottom: 8 }}>
-                Using your photo check's actual grade probabilities, not the flat default.
+            {t.gradeOdds && (
+              <div style={{ fontSize: 11.5, color: "#8B6FD6", marginBottom: 8 }}>
+                Chances used: {Math.round(t.gradeOdds.psa10Prob * 100)}% for a 10, {Math.round(t.gradeOdds.psa9Prob * 100)}% for a 9, from {{ "Grade Check photo": t.gradeOdds.limited ? "your photo check, lowered for the card's age" : "your photo check", "Set gem rate": "its gem rate", "Default for older cards": "a guess for its age", "Your rate": "your own results" }[t.gradeOdds.source] || "a guess"}.
               </div>
             )}
             <div style={{ display: "grid", gridTemplateColumns: t.psa8GGRBuy != null ? "repeat(auto-fit, minmax(95px, 1fr))" : "1fr 1fr 1fr 1fr", gap: 8 }}>

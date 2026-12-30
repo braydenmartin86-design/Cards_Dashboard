@@ -231,10 +231,17 @@ function defaultGradeRates() {
 // An 8 is still a good result on an older card, so raw cards from 1999 or earlier get a PSA 8 price
 // too. `psa8` on a card ("on" / "off") overrides that. Slabs only ever use their own grade's price.
 const PSA8_UNTIL_YEAR = 1999;
-// Older cards rarely come back a 10. Rough guesses until there's a gem rate or a photo check.
-const OLDER_GRADE_RATES = { p10: 0.1, p9: 0.35, older: true };
-// Of the cards that miss a 9, about how many still get an 8. A guess too; the rest count as raw.
-const PSA8_SHARE = 0.65;
+// The older the card, the harder it is to get a high grade. Rough guesses by age, used until there's a
+// gem rate for the card. `p8` is the share of cards missing a 9 that still get an 8 (the rest count
+// as raw).
+const OLDER_GRADE_RATES = [
+  { until: 1979, p10: 0.02, p9: 0.12, p8: 0.35, older: true },
+  { until: 1989, p10: 0.05, p9: 0.25, p8: 0.5, older: true },
+  { until: 1999, p10: 0.1, p9: 0.35, p8: 0.65, older: true },
+];
+// A photo can't show everything that costs an old card its grade, so a photo check can't claim more
+// than this many times the usual chance.
+const OLDER_PHOTO_LIFT = 1.5;
 
 // The newest year in the card's text: "2012 Topps 1987 Design" is a 2012 card.
 function cardYear(c) {
@@ -248,23 +255,47 @@ function usesPsa8(c) {
   const year = cardYear(c);
   return year != null && year <= PSA8_UNTIL_YEAR;
 }
-const gradeRatesFor = (c) => (usesPsa8(c) ? OLDER_GRADE_RATES : defaultGradeRates());
+// The rates for an older card's age, or null for a modern one. With no year, a card you've turned PSA 8
+// on for counts as 1990s.
+function olderRates(c) {
+  const year = cardYear(c || {});
+  if (year == null) return c && c.psa8 === "on" ? OLDER_GRADE_RATES[OLDER_GRADE_RATES.length - 1] : null;
+  return OLDER_GRADE_RATES.find((x) => year <= x.until) || null;
+}
+const gemRateShare = (c) => (c.setGemRate !== "" && c.setGemRate != null && !Number.isNaN(Number(c.setGemRate)) ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null);
+
+// The chances of a 10, a 9 and anything lower, from the best information there is: a photo check, then
+// the card's gem rate, then its age. Every grading sum uses this.
+function gradeOddsFor(c) {
+  const a = c.gradeAnalysis;
+  const gem = gemRateShare(c);
+  const old = olderRates(c);
+  if (a && a.psa10Prob != null) {
+    const photo = { p10: Number(a.psa10Prob) || 0, p9: Number(a.psa9Prob) || 0 };
+    if (!old) return { ...photo, below: a.belowProb, source: "Grade Check photo" };
+    const p10 = Math.min(photo.p10, (gem ?? old.p10) * OLDER_PHOTO_LIFT);
+    const p9 = Math.min(photo.p9 + photo.p10 - p10, old.p9 * OLDER_PHOTO_LIFT, 1 - p10);
+    return { p10, p9, below: Math.max(0, 1 - p10 - p9), source: "Grade Check photo", limited: photo.p10 - p10 > 0.005 || photo.p9 - p9 > 0.03, photo };
+  }
+  if (gem != null) {
+    const p9 = Math.min(1 - gem, old ? old.p9 : 0.4);
+    return { p10: gem, p9, below: Math.max(0, 1 - gem - p9), source: "Set gem rate" };
+  }
+  const d = old || defaultGradeRates();
+  return { p10: d.p10, p9: d.p9, below: Math.max(0, 1 - d.p10 - d.p9), source: d.mine ? "Your rate" : d.older ? "Default for older cards" : "Default" };
+}
 // What it's worth, before selling fees, if it comes back under a 9.
 function belowNineValue(c, raw, psa8, resale) {
   if (!usesPsa8(c) || !(psa8 > 0)) return raw;
-  return PSA8_SHARE * psa8 * resale + (1 - PSA8_SHARE) * raw;
+  const share = (olderRates(c) || OLDER_GRADE_RATES[OLDER_GRADE_RATES.length - 1]).p8;
+  return share * psa8 * resale + (1 - share) * raw;
 }
 
 // What a card was expected to grade when it was sent — kept so results can be compared later.
 function gradingExpectationFor(c) {
+  const { p10, p9, source } = gradeOddsFor(c);
   const a = c.gradeAnalysis;
-  if (a && a.psa10Prob != null) {
-    return { p10: Number(a.psa10Prob) || 0, p9: Number(a.psa9Prob) || 0, source: "Grade Check photo", low: a.predictedGradeLow ?? null, high: a.predictedGradeHigh ?? null };
-  }
-  const gem = c.setGemRate !== "" && c.setGemRate != null && !Number.isNaN(Number(c.setGemRate)) ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
-  if (gem != null) return { p10: gem, p9: Math.min(1 - gem, 0.4), source: "Set gem rate" };
-  const d = gradeRatesFor(c);
-  return { p10: d.p10, p9: d.p9, source: d.mine ? "Your rate" : d.older ? "Default for older cards" : "Default" };
+  return source === "Grade Check photo" ? { p10, p9, source, low: a.predictedGradeLow ?? null, high: a.predictedGradeHigh ?? null } : { p10, p9, source };
 }
 
 // The bookkeeping that goes with a status change, wherever it's made: sale and listing dates,
@@ -760,25 +791,9 @@ function computeCard(c) {
 // 1. Calculate Graded EV (with PSA 8/below penalty on setGemRate)
   let gradedEV = null;
   if (isActive && status !== "Graded" && gradingPricesOk) {
-    const analysis = c.gradeAnalysis;
-    const gemRate = c.setGemRate !== "" && c.setGemRate != null ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
-    if (analysis) {
-      const expectedRevenue = psa10 * resale * (1 - fees) * analysis.psa10Prob + psa9 * resale * (1 - fees) * analysis.psa9Prob + netBelowNine * analysis.belowProb;
-      gradedEV = expectedRevenue - totalCost - futureGCost;
-    } else if (gemRate != null) {
-      const p10 = gemRate;
-      const p9 = Math.min(1 - p10, 0.40);
-      const pBelow = Math.max(0, 1 - p10 - p9); // Captures floor loss on PSA 8/7
-
-      gradedEV = p10 * (netPsa10Sell - totalCost - futureGCost) +
-                 p9 * (netPsa9Sell - totalCost - futureGCost) +
-                 pBelow * (netBelowNine - totalCost - futureGCost);
-    } else {
-      // Below a 9, the fee is paid and the card's worth about what it was raw (or see belowNineValue).
-      const { p10: p10Prob, p9: p9Prob } = gradeRatesFor(c);
-      const pBelow = Math.max(0, 1 - p10Prob - p9Prob);
-      gradedEV = p10Prob * (netPsa10Sell - totalCost - futureGCost) + p9Prob * (netPsa9Sell - totalCost - futureGCost) + pBelow * (netBelowNine - totalCost - futureGCost);
-    }
+    const odds = gradeOddsFor(c);
+    // Below a 9, the fee is still paid and the card's worth about what it was raw (or see belowNineValue).
+    gradedEV = odds.p10 * netPsa10Sell + odds.p9 * netPsa9Sell + odds.below * netBelowNine - (totalCost + futureGCost) * (odds.p10 + odds.p9 + odds.below);
   }
 
   // 2. Gem Rate Floor Check (<25% gets demoted)
@@ -946,25 +961,9 @@ function computePokemonCard(c) {
 // 1. Calculate Graded EV (with PSA 8/below penalty on setGemRate)
   let gradedEV = null;
   if (isActive && status !== "Graded" && gradingPricesOk) {
-    const analysis = c.gradeAnalysis;
-    const gemRate = c.setGemRate !== "" && c.setGemRate != null ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
-    if (analysis) {
-      const expectedRevenue = psa10 * resale * (1 - fees) * analysis.psa10Prob + psa9 * resale * (1 - fees) * analysis.psa9Prob + netBelowNine * analysis.belowProb;
-      gradedEV = expectedRevenue - totalCost - futureGCost;
-    } else if (gemRate != null) {
-      const p10 = gemRate;
-      const p9 = Math.min(1 - p10, 0.40);
-      const pBelow = Math.max(0, 1 - p10 - p9); // Captures floor loss on PSA 8/7
-
-      gradedEV = p10 * (netPsa10Sell - totalCost - futureGCost) +
-                 p9 * (netPsa9Sell - totalCost - futureGCost) +
-                 pBelow * (netBelowNine - totalCost - futureGCost);
-    } else {
-      // Below a 9, the fee is paid and the card's worth about what it was raw (or see belowNineValue).
-      const { p10: p10Prob, p9: p9Prob } = gradeRatesFor(c);
-      const pBelow = Math.max(0, 1 - p10Prob - p9Prob);
-      gradedEV = p10Prob * (netPsa10Sell - totalCost - futureGCost) + p9Prob * (netPsa9Sell - totalCost - futureGCost) + pBelow * (netBelowNine - totalCost - futureGCost);
-    }
+    const odds = gradeOddsFor(c);
+    // Below a 9, the fee is still paid and the card's worth about what it was raw (or see belowNineValue).
+    gradedEV = odds.p10 * netPsa10Sell + odds.p9 * netPsa9Sell + odds.below * netBelowNine - (totalCost + futureGCost) * (odds.p10 + odds.p9 + odds.below);
   }
 
   // 2. Gem Rate Floor Check (<25% gets demoted)
@@ -1201,7 +1200,8 @@ function computeBuy(b) {
 
     if (psa9GGRBuy != null || psa10GGRBuy != null) {
       // Every outcome counts, including coming back under a 9: the fee is still paid.
-      const odds = b.gradeAnalysis || (() => { const d = gradeRatesFor(b); return { psa10Prob: d.p10, psa9Prob: d.p9, belowProb: Math.max(0, 1 - d.p10 - d.p9) }; })();
+      const o = gradeOddsFor(b);
+      const odds = { psa10Prob: o.p10, psa9Prob: o.p9, belowProb: o.below, source: o.source, limited: o.limited };
       const nine = psa9Avg ?? estimatePsa9({ psa10Avg, rawAvg }) ?? 0;
       const expected = (psa10Avg ?? nine) * odds.psa10Prob + nine * odds.psa9Prob + belowNineValue(b, rawAvg ?? 0, psa8Avg, 1) * odds.belowProb;
       gradedEVBuy = expected * (1 - fees) - costBasis - gCost;
