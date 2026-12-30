@@ -407,7 +407,7 @@ function GixenPlaybook() {
           </div>
           <div style={{ background: "#B4472E18", border: "1px solid #B4472E55", borderRadius: 8, padding: "10px 12px" }}>
             <div style={{ color: "#B4472E", fontWeight: 700, fontSize: 12.5, marginBottom: 4 }}>🔴 No-buy — under 20% below average</div>
-            <div style={{ fontSize: 12, color: "#C6CAD4" }}>Fees eat you alive, no buffer if the market softens. Skip it.</div>
+            <div style={{ fontSize: 12, color: "#C6CAD4" }}>Not a buy at that price. If the seller takes offers, the Buy Evaluator works out what to send.</div>
           </div>
         </div>
         <div style={{ fontSize: 11.5, color: "#6B7180", marginTop: 10 }}>

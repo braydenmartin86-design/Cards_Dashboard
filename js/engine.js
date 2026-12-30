@@ -1057,6 +1057,26 @@ function computePokemonCard(c) {
 // The least profit worth buying for, as a share of the bid. The max bid leaves this much, and a card
 // needs it to be a BUY.
 const BUY_MIN_ROI = 0.2;
+// Between this and BUY_MIN_ROI a card still makes money, just not much: SMALL PROFIT rather than PASS.
+const BUY_SMALL_ROI = 0.1;
+// Offers further below the asking price than this rarely get an answer, so it's a PASS instead.
+const OFFER_MIN_SHARE = 0.7;
+const LISTING_TYPES = ["Auction", "Buy It Now", "Buy It Now or offer"];
+
+const roundOffer = (n) => (n >= 10 ? Math.floor(n) : Math.floor(n * 2) / 2);
+// What to send first and the most to agree to. `ask` is the asking price, `max` the most that still
+// leaves BUY_MIN_ROI, `limit` the most that leaves BUY_SMALL_ROI. Null when no sensible offer works.
+function offerPlan(ask, max, limit) {
+  if (!(ask > 0) || !(max > 0)) return null;
+  if (max >= ask) {
+    const first = roundOffer(ask * 0.9);
+    return first > 0 && first < ask ? { first, max: ask, limit: ask, askIsFine: true } : null;
+  }
+  const lowest = ask * OFFER_MIN_SHARE;
+  if (max < lowest) return null;
+  const first = Math.min(max, Math.max(roundOffer(max * 0.92), lowest > 10 ? Math.ceil(lowest) : lowest));
+  return { first: Math.round(first * 100) / 100, max, limit: Math.min(ask, Math.max(max, limit)), askIsFine: false };
+}
 
 function computeBuy(b) {
   const usingSMC = b.shipMyCards === "ShipMyCards";
@@ -1101,7 +1121,11 @@ function computeBuy(b) {
   const feeDollar = adjMarketValue * fees;
   const shipping = Number(b.shipping) || 0;
   const breakevenBid = adjMarketValue - feeDollar - holdingFee - shipping;
-  const effectiveMult = Math.min(heatMult * valueMult, 1);
+  // Bids and watchers only matter in an auction; a fixed price is what it is.
+  const listingType = LISTING_TYPES.includes(b.listingType) ? b.listingType : "Auction";
+  const fixedPrice = listingType !== "Auction";
+  const takesOffers = listingType === "Buy It Now or offer";
+  const effectiveMult = fixedPrice ? 1 : Math.min(heatMult * valueMult, 1);
   // Rounded down to the cent so bidding exactly this still clears the minimum.
   const maxSnipeBid = Math.max(0, Math.floor(((breakevenBid * effectiveMult) / (1 + BUY_MIN_ROI)) * 100) / 100);
 
@@ -1113,18 +1137,27 @@ function computeBuy(b) {
 
   // Blank or 0 means no limit was set.
   const budgetLimit = Number(b.maxBudget) > 0 ? Number(b.maxBudget) : Infinity;
-  const decision =
-    marketPrice <= 0
-      ? null
-      : currentBid > 0
-      ? estProfit <= 0 || (roiPct != null && roiPct < BUY_MIN_ROI - 1e-9)
-        ? "PASS"
-        : referenceBid <= budgetLimit
-        ? "BUY"
-        : "PASS"
-      : maxSnipeBid > 0 && roiPct >= BUY_MIN_ROI - 1e-9 && maxSnipeBid <= budgetLimit
-      ? "BUY"
-      : "PASS";
+  const affordable = Math.min(maxSnipeBid, budgetLimit);
+  const offer = takesOffers && marketPrice > 0 && currentBid > 0
+    ? offerPlan(currentBid, affordable, Math.min(budgetLimit, Math.floor((breakevenBid / (1 + BUY_SMALL_ROI)) * 100) / 100))
+    : null;
+  let decision = null;
+  let passReason = null;
+  if (marketPrice > 0) {
+    const clears = (min) => estProfit > 0 && roiPct != null && roiPct >= min - 1e-9;
+    if (maxSnipeBid <= 0) {
+      decision = "PASS";
+      passReason = "costs";
+    } else if (clears(BUY_MIN_ROI) && referenceBid <= budgetLimit) decision = "BUY";
+    else if (offer && !offer.askIsFine) decision = "OFFER";
+    else if (clears(BUY_SMALL_ROI) && referenceBid <= budgetLimit) decision = "SMALL PROFIT";
+    else {
+      decision = "PASS";
+      // Would it be a yes without your budget for this card?
+      const offerWithoutLimit = takesOffers && budgetLimit < maxSnipeBid ? offerPlan(currentBid, maxSnipeBid, maxSnipeBid) : null;
+      passReason = clears(BUY_SMALL_ROI) || offerWithoutLimit ? "budget" : "price";
+    }
+  }
 
   // Worth grading after buying? ONLY calculated for RAW cards
   let rawGGRBuy = null, psa9GGRBuy = null, psa10GGRBuy = null, gradedEVBuy = null, gradeCallBuy = null;
@@ -1195,6 +1228,11 @@ function computeBuy(b) {
     estProfit,
     roiPct,
     decision,
+    passReason,
+    offer,
+    listingType,
+    fixedPrice,
+    takesOffers,
     gradeDecision,
     rawGGRBuy,
     psa9GGRBuy,
