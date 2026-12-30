@@ -17,6 +17,8 @@ function newBuyTarget() {
     isPokemonInsert: false,
     rawSale1: "",
     rawSale2: "",
+    psa8Sale1: "",
+    psa8Sale2: "",
     psa9Sale1: "",
     psa9Sale2: "",
     psa10Sale1: "",
@@ -40,7 +42,7 @@ function newBuyTarget() {
 // Comp values from CompFinder written into a buy target's sale boxes (one average per grade).
 function buyCompPatch(values, details) {
   const patch = { compSearch: details, compsUpdatedAt: new Date().toISOString().slice(0, 10) };
-  const boxes = { raw: ["rawSale1", "rawSale2"], psa9: ["psa9Sale1", "psa9Sale2"], psa10: ["psa10Sale1", "psa10Sale2"] };
+  const boxes = { raw: ["rawSale1", "rawSale2"], psa8: ["psa8Sale1", "psa8Sale2"], psa9: ["psa9Sale1", "psa9Sale2"], psa10: ["psa10Sale1", "psa10Sale2"] };
   for (const [key, value] of Object.entries(values)) {
     if (!boxes[key]) continue;
     patch[boxes[key][0]] = String(value);
@@ -673,8 +675,10 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         />
 
         <div style={{ fontSize: 11.5, color: "#6B7180", marginBottom: 6 }}>Recent sales — up to 2 each, average is used automatically</div>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
+        {t.rawGraded === "Raw" && <Psa8Toggle card={t} onChange={(psa8) => onUpdate(t.id, { psa8 })} />}
+        <div style={{ display: "grid", gridTemplateColumns: usesPsa8(t) ? "1fr 1fr" : "1fr 1fr 1fr", gap: 10, marginBottom: 10 }}>
           <TierPriceInput label="Raw" sale1={t.rawSale1} sale2={t.rawSale2} onChange1={(v) => onUpdate(t.id, { rawSale1: v })} onChange2={(v) => onUpdate(t.id, { rawSale2: v })} />
+          {usesPsa8(t) && <TierPriceInput label="PSA 8" sale1={t.psa8Sale1 ?? ""} sale2={t.psa8Sale2 ?? ""} onChange1={(v) => onUpdate(t.id, { psa8Sale1: v })} onChange2={(v) => onUpdate(t.id, { psa8Sale2: v })} />}
           <TierPriceInput label="PSA 9" sale1={t.psa9Sale1} sale2={t.psa9Sale2} onChange1={(v) => onUpdate(t.id, { psa9Sale1: v })} onChange2={(v) => onUpdate(t.id, { psa9Sale2: v })} />
           <TierPriceInput label="PSA 10" sale1={t.psa10Sale1} sale2={t.psa10Sale2} onChange1={(v) => onUpdate(t.id, { psa10Sale1: v })} onChange2={(v) => onUpdate(t.id, { psa10Sale2: v })} />
         </div>
@@ -737,8 +741,9 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
                 Using your photo check's actual grade probabilities, not the flat default.
               </div>
             )}
-            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr 1fr", gap: 8 }}>
+            <div style={{ display: "grid", gridTemplateColumns: t.psa8GGRBuy != null ? "repeat(auto-fit, minmax(95px, 1fr))" : "1fr 1fr 1fr 1fr", gap: 8 }}>
               <MiniStat label="Raw GGR" value={t.rawGGRBuy != null ? fmtMoney(t.rawGGRBuy) : "—"} color={t.rawGGRBuy >= 0 ? "#4E8B6B" : "#B4472E"} />
+              {t.psa8GGRBuy != null && <MiniStat label="PSA 8 GGR" value={fmtMoney(t.psa8GGRBuy)} color={t.psa8GGRBuy >= 0 ? "#4E8B6B" : "#B4472E"} />}
               <MiniStat label="PSA 9 GGR" value={t.psa9GGRBuy != null ? fmtMoney(t.psa9GGRBuy) : "—"} color={t.psa9GGRBuy >= 0 ? "#4E8B6B" : "#B4472E"} />
               <MiniStat label="PSA 10 GGR" value={t.psa10GGRBuy != null ? fmtMoney(t.psa10GGRBuy) : "—"} color={t.psa10GGRBuy >= 0 ? "#4E8B6B" : "#B4472E"} />
               <MiniStat label="Graded EV" value={t.gradedEVBuy != null ? fmtMoney(t.gradedEVBuy) : "—"} color={t.gradedEVBuy >= 0 ? "#4E8B6B" : "#B4472E"} emphasis />
@@ -1123,8 +1128,10 @@ function BuyModal({ onClose, onSave }) {
           <div style={{ fontSize: 11.5, color: "#6B7180", marginTop: -6, marginBottom: -2 }}>
             Recent sales — up to 2 each, average used automatically. Fill in whichever tiers you have comps for, or use Update Comps above.
           </div>
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 10 }}>
+          {form.rawGraded === "Raw" && <Psa8Toggle card={form} onChange={(psa8) => setForm({ ...form, psa8 })} />}
+          <div style={{ display: "grid", gridTemplateColumns: usesPsa8(form) ? "1fr 1fr" : "1fr 1fr 1fr", gap: 10 }}>
             <TierPriceInput label="Raw" sale1={form.rawSale1} sale2={form.rawSale2} onChange1={(v) => setForm({ ...form, rawSale1: v })} onChange2={(v) => setForm({ ...form, rawSale2: v })} />
+            {usesPsa8(form) && <TierPriceInput label="PSA 8" sale1={form.psa8Sale1} sale2={form.psa8Sale2} onChange1={(v) => setForm({ ...form, psa8Sale1: v })} onChange2={(v) => setForm({ ...form, psa8Sale2: v })} />}
             <TierPriceInput label="PSA 9" sale1={form.psa9Sale1} sale2={form.psa9Sale2} onChange1={(v) => setForm({ ...form, psa9Sale1: v })} onChange2={(v) => setForm({ ...form, psa9Sale2: v })} />
             <TierPriceInput label="PSA 10" sale1={form.psa10Sale1} sale2={form.psa10Sale2} onChange1={(v) => setForm({ ...form, psa10Sale1: v })} onChange2={(v) => setForm({ ...form, psa10Sale2: v })} />
           </div>

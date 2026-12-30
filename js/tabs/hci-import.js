@@ -73,7 +73,9 @@ function parseHciExport(text) {
 // and their prices go onto the raw card instead of being added as new cards.
 const PSA_CHECK_NOTE = "PSA price check";
 const PSA_CHECK_TRIAL = 5; // cards in the first test file
-const PSA_CHECK_SLOTS = { "psa 9": "psa9", "psa 10": "psa10" };
+const PSA_CHECK_SLOTS = { "psa 8": "psa8", "psa 9": "psa9", "psa 10": "psa10" };
+// The grades a raw card needs an entry for: PSA 8 only on older cards.
+const psaCheckGrades = (withPsa8) => Object.keys(PSA_CHECK_SLOTS).filter((g) => g !== "psa 8" || withPsa8);
 
 // Unmarked rows count too when they cost nothing, share a Card ID with a raw row and aren't a slab
 // you have in the app (`items`), in case Hobby Card Index drops the note.
@@ -100,14 +102,14 @@ function splitPsaChecks(rows, items, rate) {
   };
 }
 
-// CSV for Hobby Card Index's import: each raw row again as a PSA 9 and a PSA 10. `have` holds
+// CSV for Hobby Card Index's import: each raw row again as a PSA 9 and a PSA 10 (and a PSA 8 if it has `withPsa8`). `have` holds
 // "cardId|grade" for the entries that are already there.
 function psaCheckCsv(rows, have) {
   const category = (r) => ({ NBA: "Basketball", WNBA: "Basketball", NFL: "Football", MLB: "Baseball", "Pokémon": "Pokemon", MMA: "MMA", Soccer: "Soccer", WWE: "Wrestling" }[hciSport(r.category)] || r.category);
   const cell = (v) => (/[",\n]/.test(String(v ?? "")) ? `"${String(v).replace(/"/g, '""')}"` : String(v ?? ""));
   const head = ["Card Name", "Player", "Year", "Brand", "Set", "Card Number", "Parallel", "Numbered To", "Grade", "Category", "Purchase Price", "Quantity", "Notes"];
   const name = (r) => (r.name.includes(r.year) && r.name.includes(r.number) ? r.name : [hciCardText(r), r.player, r.number && `#${r.number}`].filter(Boolean).join(" "));
-  const lines = rows.flatMap((r) => Object.keys(PSA_CHECK_SLOTS).filter((g) => !have.has(`${r.cardId}|${g}`)).map((g) =>
+  const lines = rows.flatMap((r) => psaCheckGrades(r.withPsa8).filter((g) => !have.has(`${r.cardId}|${g}`)).map((g) =>
     [name(r), r.player, r.year, r.brand, r.set, r.number, r.parallel, r.printRun || "", g.toUpperCase(), category(r), "0.00", 1, PSA_CHECK_NOTE]));
   return [head, ...lines].map((l) => l.map(cell).join(",")).join("\r\n");
 }
@@ -431,7 +433,7 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
         const was = sold.find((s) => (hciScore(row, s, rate) || 0) >= HCI_SURE);
         plan.note = was ? "Looks like a card you've already sold" : maybeCheck(row) ? "Own this slab? Add it as a new card. If it's only there for its price, set its cost to $0 in Hobby Card Index and link it to the same card as your raw one." : "Not in CardFlip EV yet. Add it, or choose the card it belongs to.";
       }
-      const psa = m.item && row.grade === "raw" && row.cardId ? checks.filter((r) => r.cardId === row.cardId).map((r) => {
+      const psa = m.item && row.grade === "raw" && row.cardId ? checks.filter((r) => r.cardId === row.cardId && (r.grade !== "psa 8" || usesPsa8(m.item.card))).map((r) => {
         const slot = PSA_CHECK_SLOTS[r.grade];
         const yours = priceIsYours(m.item.card, slot);
         return { slot, field: slot, label: r.grade.toUpperCase(), aud: r.valueUsd == null ? null : Math.round(r.valueUsd * rate * 100) / 100, old: m.item.card[PRICE_SLOT_FIELDS[slot]], yours, ticked: Boolean(m.sure && !yours) };
@@ -441,10 +443,10 @@ function HciImport({ cards, pokemonCards, setCards, setPokemonCards }) {
     // Raw cards missing a PSA 9 or PSA 10 entry, the likeliest to be worth grading first.
     const have = new Set(checks.map((r) => `${r.cardId}|${r.grade}`));
     const missing = lines
-      .filter((l) => l.item && l.sure && !l.row.pricesOnly && l.item.card.status === "Raw" && l.row.grade === "raw" && l.row.cardId && Object.keys(PSA_CHECK_SLOTS).some((g) => !have.has(`${l.row.cardId}|${g}`)))
+      .filter((l) => l.item && l.sure && !l.row.pricesOnly && l.item.card.status === "Raw" && l.row.grade === "raw" && l.row.cardId && psaCheckGrades(usesPsa8(l.item.card)).some((g) => !have.has(`${l.row.cardId}|${g}`)))
       .map((l) => {
         const c = l.plan.aud != null ? applyHciPrice(l.item.card, l, l.plan, file.date) : l.item.card;
-        return { row: l.row, order: psaCheckOrder(c, psa10Needed(c, l.item.src === "pokemon" ? computePokemonCard : computeCard)) };
+        return { row: { ...l.row, withPsa8: usesPsa8(l.item.card) }, order: psaCheckOrder(c, psa10Needed(c, l.item.src === "pokemon" ? computePokemonCard : computeCard)) };
       })
       .sort((a, b) => a.order - b.order)
       .map((x) => x.row);

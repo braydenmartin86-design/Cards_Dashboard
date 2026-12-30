@@ -227,6 +227,34 @@ function defaultGradeRates() {
   return PERSONAL_GRADE_RATES || DEFAULT_GRADE_RATES;
 }
 
+// ===== Older cards (PSA 8) =====
+// An 8 is still a good result on an older card, so raw cards from 1999 or earlier get a PSA 8 price
+// too. `psa8` on a card ("on" / "off") overrides that. Slabs only ever use their own grade's price.
+const PSA8_UNTIL_YEAR = 1999;
+// Older cards rarely come back a 10. Rough guesses until there's a gem rate or a photo check.
+const OLDER_GRADE_RATES = { p10: 0.1, p9: 0.35, older: true };
+// Of the cards that miss a 9, about how many still get an 8. A guess too; the rest count as raw.
+const PSA8_SHARE = 0.65;
+
+// The newest year in the card's text: "2012 Topps 1987 Design" is a 2012 card.
+function cardYear(c) {
+  const text = [c.year, c.card, c.compSearch && c.compSearch.year, c.hciCard && c.hciCard.set].filter(Boolean).join(" ");
+  const years = (text.replace(/\/\s*\d+/g, " ").match(/\b(?:19[0-9]|20[0-4])\d(?!\d)/g) || []).map(Number); // not print runs
+  return years.length ? Math.max(...years) : null;
+}
+function usesPsa8(c) {
+  if (!c || c.grade || c.rawGraded === "Graded") return false;
+  if (c.psa8 === "on" || c.psa8 === "off") return c.psa8 === "on";
+  const year = cardYear(c);
+  return year != null && year <= PSA8_UNTIL_YEAR;
+}
+const gradeRatesFor = (c) => (usesPsa8(c) ? OLDER_GRADE_RATES : defaultGradeRates());
+// What it's worth, before selling fees, if it comes back under a 9.
+function belowNineValue(c, raw, psa8, resale) {
+  if (!usesPsa8(c) || !(psa8 > 0)) return raw;
+  return PSA8_SHARE * psa8 * resale + (1 - PSA8_SHARE) * raw;
+}
+
 // What a card was expected to grade when it was sent — kept so results can be compared later.
 function gradingExpectationFor(c) {
   const a = c.gradeAnalysis;
@@ -235,8 +263,8 @@ function gradingExpectationFor(c) {
   }
   const gem = c.setGemRate !== "" && c.setGemRate != null && !Number.isNaN(Number(c.setGemRate)) ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
   if (gem != null) return { p10: gem, p9: Math.min(1 - gem, 0.4), source: "Set gem rate" };
-  const d = defaultGradeRates();
-  return { p10: d.p10, p9: d.p9, source: d.mine ? "Your rate" : "Default" };
+  const d = gradeRatesFor(c);
+  return { p10: d.p10, p9: d.p9, source: d.mine ? "Your rate" : d.older ? "Default for older cards" : "Default" };
 }
 
 // The bookkeeping that goes with a status change, wherever it's made: sale and listing dates,
@@ -294,7 +322,7 @@ const PRICE_SOURCES = {
   ppt: { label: "PokemonPriceTracker", short: "PPT" },
   ai: { label: "AI estimate", short: "AI guess" },
 };
-const PRICE_SLOT_FIELDS = { raw: "rawAvg", psa9: "psa9Avg", psa10: "psa10Avg" };
+const PRICE_SLOT_FIELDS = { raw: "rawAvg", psa8: "psa8Avg", psa9: "psa9Avg", psa10: "psa10Avg" };
 
 function priceInfoFor(card, slot) {
   return (card && card.priceInfo && card.priceInfo[slot]) || null;
@@ -485,7 +513,7 @@ function gradingCostUnconfirmed(c) {
 // The label for a value slot on a specific card: a graded card's own grade ("BGS 9.5") for the
 // slot it lives in, otherwise the generic PSA name used for raw cards' grading estimates.
 function gradeSlotLabel(card, slot) {
-  const generic = slot === "psa10" ? "PSA 10" : slot === "psa9" ? "PSA 9" : "Raw";
+  const generic = slot === "psa10" ? "PSA 10" : slot === "psa9" ? "PSA 9" : slot === "psa8" ? "PSA 8" : "Raw";
   const g = String((card && card.grade) || "").toLowerCase();
   if (!g || slot === "raw") return generic;
   return valueSlotForGrade(g) === slot ? card.grade : generic;
@@ -706,6 +734,9 @@ function computeCard(c) {
   const netRawSell = raw * (1 - fees);
   const netPsa9Sell = psa9 * resale * (1 - fees);
   const netPsa10Sell = psa10 * resale * (1 - fees);
+  const psa8 = status === "Raw" && usesPsa8(c) && priceTrusted(c, "psa8") ? Number(c.psa8Avg) || 0 : 0;
+  const netPsa8Sell = psa8 * resale * (1 - fees);
+  const netBelowNine = belowNineValue(c, raw, psa8, resale) * (1 - fees);
 
   const declaredValue = Math.max(psa9, psa10, raw);
   const autoGradingCost = autoGradingCostFor(c, declaredValue) || 0;
@@ -732,8 +763,7 @@ function computeCard(c) {
     const analysis = c.gradeAnalysis;
     const gemRate = c.setGemRate !== "" && c.setGemRate != null ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
     if (analysis) {
-      const belowValue = raw ?? 0;
-      const expectedRevenue = psa10 * resale * (1 - fees) * analysis.psa10Prob + psa9 * resale * (1 - fees) * analysis.psa9Prob + belowValue * (1 - fees) * analysis.belowProb;
+      const expectedRevenue = psa10 * resale * (1 - fees) * analysis.psa10Prob + psa9 * resale * (1 - fees) * analysis.psa9Prob + netBelowNine * analysis.belowProb;
       gradedEV = expectedRevenue - totalCost - futureGCost;
     } else if (gemRate != null) {
       const p10 = gemRate;
@@ -742,21 +772,22 @@ function computeCard(c) {
 
       gradedEV = p10 * (netPsa10Sell - totalCost - futureGCost) +
                  p9 * (netPsa9Sell - totalCost - futureGCost) +
-                 pBelow * (netRawSell - totalCost - futureGCost);
+                 pBelow * (netBelowNine - totalCost - futureGCost);
     } else {
-      // Below a 9, the fee is paid and the card's worth about what it was raw.
-      const { p10: p10Prob, p9: p9Prob } = defaultGradeRates();
+      // Below a 9, the fee is paid and the card's worth about what it was raw (or see belowNineValue).
+      const { p10: p10Prob, p9: p9Prob } = gradeRatesFor(c);
       const pBelow = Math.max(0, 1 - p10Prob - p9Prob);
-      gradedEV = p10Prob * (netPsa10Sell - totalCost - futureGCost) + p9Prob * (netPsa9Sell - totalCost - futureGCost) + pBelow * (netRawSell - totalCost - futureGCost);
+      gradedEV = p10Prob * (netPsa10Sell - totalCost - futureGCost) + p9Prob * (netPsa9Sell - totalCost - futureGCost) + pBelow * (netBelowNine - totalCost - futureGCost);
     }
   }
 
   // 2. Gem Rate Floor Check (<25% gets demoted)
   const gemRateVal = c.setGemRate !== "" && c.setGemRate != null ? Number(c.setGemRate) : null;
-  const passesGemFloor = gemRateVal == null || gemRateVal >= 25.0;
+  const passesGemFloor = gemRateVal == null || gemRateVal >= 25.0 || psa8 > 0; // rare 10s are normal on older cards, so an 8 is the test there
+  const eightPays = !(psa8 > 0) || rawGGR == null || netPsa8Sell - totalCost - futureGCost >= rawGGR;
 
   // 3. Is it worth grading? (see gradeVerdict)
-  const gradeWorthIt = gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee: futureGCost, passesGemFloor });
+  const gradeWorthIt = gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee: futureGCost, passesGemFloor: passesGemFloor && eightPays });
 
 let sellDecision = "";
   if (!c.player) {
@@ -848,6 +879,7 @@ let sellDecision = "";
     netPsa10Sell,
     gradingCostValue: status === "Graded" ? 0 : autoGradingCost,
     rawGGR,
+    psa8GGR: psa8 > 0 ? netPsa8Sell - totalCost - futureGCost : null,
     psa9GGR,
     psa10GGR,
     gradedEV,
@@ -891,6 +923,9 @@ function computePokemonCard(c) {
   const netRawSell = raw * (1 - fees);
   const netPsa9Sell = psa9 * resale * (1 - fees);
   const netPsa10Sell = psa10 * resale * (1 - fees);
+  const psa8 = status === "Raw" && usesPsa8(c) && priceTrusted(c, "psa8") ? Number(c.psa8Avg) || 0 : 0;
+  const netPsa8Sell = psa8 * resale * (1 - fees);
+  const netBelowNine = belowNineValue(c, raw, psa8, resale) * (1 - fees);
 
   const declaredValue = Math.max(psa9, psa10, raw);
   const autoGradingCost = autoGradingCostFor(c, declaredValue) || 0;
@@ -914,8 +949,7 @@ function computePokemonCard(c) {
     const analysis = c.gradeAnalysis;
     const gemRate = c.setGemRate !== "" && c.setGemRate != null ? Math.max(0, Math.min(1, Number(c.setGemRate) / 100)) : null;
     if (analysis) {
-      const belowValue = raw ?? 0;
-      const expectedRevenue = psa10 * resale * (1 - fees) * analysis.psa10Prob + psa9 * resale * (1 - fees) * analysis.psa9Prob + belowValue * (1 - fees) * analysis.belowProb;
+      const expectedRevenue = psa10 * resale * (1 - fees) * analysis.psa10Prob + psa9 * resale * (1 - fees) * analysis.psa9Prob + netBelowNine * analysis.belowProb;
       gradedEV = expectedRevenue - totalCost - futureGCost;
     } else if (gemRate != null) {
       const p10 = gemRate;
@@ -924,21 +958,22 @@ function computePokemonCard(c) {
 
       gradedEV = p10 * (netPsa10Sell - totalCost - futureGCost) +
                  p9 * (netPsa9Sell - totalCost - futureGCost) +
-                 pBelow * (netRawSell - totalCost - futureGCost);
+                 pBelow * (netBelowNine - totalCost - futureGCost);
     } else {
-      // Below a 9, the fee is paid and the card's worth about what it was raw.
-      const { p10: p10Prob, p9: p9Prob } = defaultGradeRates();
+      // Below a 9, the fee is paid and the card's worth about what it was raw (or see belowNineValue).
+      const { p10: p10Prob, p9: p9Prob } = gradeRatesFor(c);
       const pBelow = Math.max(0, 1 - p10Prob - p9Prob);
-      gradedEV = p10Prob * (netPsa10Sell - totalCost - futureGCost) + p9Prob * (netPsa9Sell - totalCost - futureGCost) + pBelow * (netRawSell - totalCost - futureGCost);
+      gradedEV = p10Prob * (netPsa10Sell - totalCost - futureGCost) + p9Prob * (netPsa9Sell - totalCost - futureGCost) + pBelow * (netBelowNine - totalCost - futureGCost);
     }
   }
 
   // 2. Gem Rate Floor Check (<25% gets demoted)
   const gemRateVal = c.setGemRate !== "" && c.setGemRate != null ? Number(c.setGemRate) : null;
-  const passesGemFloor = gemRateVal == null || gemRateVal >= 25.0;
+  const passesGemFloor = gemRateVal == null || gemRateVal >= 25.0 || psa8 > 0; // rare 10s are normal on older cards, so an 8 is the test there
+  const eightPays = !(psa8 > 0) || rawGGR == null || netPsa8Sell - totalCost - futureGCost >= rawGGR;
 
   // 3. Is it worth grading? (see gradeVerdict)
-  const gradeWorthIt = gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee: futureGCost, passesGemFloor });
+  const gradeWorthIt = gradeVerdict({ rawGGR, psa9GGR, psa10GGR, gradedEV, fee: futureGCost, passesGemFloor: passesGemFloor && eightPays });
 
 // 1. Define gradeCall
   const gradeCall = status !== "Raw" ? "" : gradingPricesOk ? gradeWorthIt : "NO DATA";
@@ -1032,6 +1067,7 @@ function computePokemonCard(c) {
     netPsa10Sell,
     gradingCostValue: status === "Graded" ? 0 : autoGradingCost,
     rawGGR,
+    psa8GGR: psa8 > 0 ? netPsa8Sell - totalCost - futureGCost : null,
     psa9GGR,
     psa10GGR,
     gradedEV,
@@ -1090,6 +1126,7 @@ function computeBuy(b) {
 
   // Raw/PSA 9/PSA 10 averages from up to 2 logged sales each
   const rawAvg = avgOfSales(b.rawSale1, b.rawSale2);
+  const psa8Avg = usesPsa8(b) ? avgOfSales(b.psa8Sale1, b.psa8Sale2) : null;
   const psa9Avg = avgOfSales(b.psa9Sale1, b.psa9Sale2);
   const psa10Avg = avgOfSales(b.psa10Sale1, b.psa10Sale2);
 
@@ -1160,31 +1197,26 @@ function computeBuy(b) {
   }
 
   // Worth grading after buying? ONLY calculated for RAW cards
-  let rawGGRBuy = null, psa9GGRBuy = null, psa10GGRBuy = null, gradedEVBuy = null, gradeCallBuy = null;
+  let rawGGRBuy = null, psa8GGRBuy = null, psa9GGRBuy = null, psa10GGRBuy = null, gradedEVBuy = null, gradeCallBuy = null;
   const gCost = gradingCost(b.gradingService, Math.max(psa9Avg || 0, psa10Avg || 0));
 
   if (b.rawGraded === "Raw" && b.gradingService !== "None") {
     const costBasis = maxSnipeBid + shipping + holdingFee;
     rawGGRBuy = rawAvg != null ? rawAvg * (1 - fees) - costBasis : null;
+    psa8GGRBuy = psa8Avg != null ? psa8Avg * (1 - fees) - costBasis - gCost : null;
     psa9GGRBuy = psa9Avg != null ? psa9Avg * (1 - fees) - costBasis - gCost : null;
     psa10GGRBuy = psa10Avg != null ? psa10Avg * (1 - fees) - costBasis - gCost : null;
 
     if (psa9GGRBuy != null || psa10GGRBuy != null) {
-      const analysis = b.gradeAnalysis;
-      if (analysis) {
-        const totalCostGraded = costBasis + gCost;
-        const belowValue = rawAvg ?? 0;
-        const expectedRevenue =
-          (psa10Avg ?? 0) * (1 - fees) * analysis.psa10Prob +
-          (psa9Avg ?? 0) * (1 - fees) * analysis.psa9Prob +
-          belowValue * (1 - fees) * analysis.belowProb;
-        gradedEVBuy = expectedRevenue - totalCostGraded;
-      } else {
-        gradedEVBuy = defaultGradeRates().p10 * (psa10GGRBuy ?? 0) + defaultGradeRates().p9 * (psa9GGRBuy ?? 0);
-      }
+      // Every outcome counts, including coming back under a 9: the fee is still paid.
+      const odds = b.gradeAnalysis || (() => { const d = gradeRatesFor(b); return { psa10Prob: d.p10, psa9Prob: d.p9, belowProb: Math.max(0, 1 - d.p10 - d.p9) }; })();
+      const nine = psa9Avg ?? estimatePsa9({ psa10Avg, rawAvg }) ?? 0;
+      const expected = (psa10Avg ?? nine) * odds.psa10Prob + nine * odds.psa9Prob + belowNineValue(b, rawAvg ?? 0, psa8Avg, 1) * odds.belowProb;
+      gradedEVBuy = expected * (1 - fees) - costBasis - gCost;
       if (psa10GGRBuy >= 20 && psa9GGRBuy >= 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "YES";
-      else if (psa10GGRBuy >= 20 && psa9GGRBuy >= -10 && psa9GGRBuy < 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "HIGH RISK";
-      else gradeCallBuy = "NO";
+      if (gradeCallBuy === "YES" && psa8GGRBuy != null && psa8GGRBuy < (rawGGRBuy ?? 0)) gradeCallBuy = "HIGH RISK";
+      else if (gradeCallBuy == null && psa10GGRBuy >= 20 && psa9GGRBuy >= -10 && psa9GGRBuy < 0 && gradedEVBuy >= (rawGGRBuy ?? -Infinity)) gradeCallBuy = "HIGH RISK";
+      else if (gradeCallBuy == null) gradeCallBuy = "NO";
     }
   }
 
@@ -1220,6 +1252,7 @@ function computeBuy(b) {
     riskAdjust,
     marketPrice,
     rawAvg,
+    psa8Avg,
     psa9Avg,
     psa10Avg,
     adjMarketValue,
@@ -1235,6 +1268,7 @@ function computeBuy(b) {
     takesOffers,
     gradeDecision,
     rawGGRBuy,
+    psa8GGRBuy,
     psa9GGRBuy,
     psa10GGRBuy,
     gradedEVBuy,

@@ -393,6 +393,8 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       shipping: Number(target.shipping) || 0,
       feesPct: target.feesPct ?? 0.137,
       rawAvg: grade ? null : target.rawAvg ?? target.marketPrice ?? null,
+      psa8Avg: grade ? null : target.psa8Avg ?? null,
+      psa8: target.psa8,
       psa9Avg: target.psa9Avg ?? (isNineGrade ? target.marketPrice : null),
       psa10Avg: target.psa10Avg ?? (isTenGrade ? target.marketPrice : null),
       gradingService: target.gradingService || "PSA via Australia",
@@ -409,7 +411,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       datePurchased: target.purchaseDate || new Date().toISOString().slice(0, 10),
     };
     // Buy Evaluator prices are ones you entered or applied yourself.
-    const priced = ["raw", "psa9", "psa10"].filter((k) => newCard[PRICE_SLOT_FIELDS[k]] != null);
+    const priced = ["raw", "psa8", "psa9", "psa10"].filter((k) => newCard[PRICE_SLOT_FIELDS[k]] != null);
     if (priced.length) newCard.priceInfo = stampPriceInfo(null, priced, "you", target.compsUpdatedAt || new Date().toISOString().slice(0, 10));
     if (isPkmn) {
       setPokemonCards((prev) => [newCard, ...prev]);
