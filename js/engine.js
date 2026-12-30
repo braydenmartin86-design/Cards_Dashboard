@@ -1117,12 +1117,12 @@ function computeBuy(b) {
     marketPrice <= 0
       ? null
       : currentBid > 0
-      ? estProfit <= 0 || (roiPct != null && roiPct < BUY_MIN_ROI)
+      ? estProfit <= 0 || (roiPct != null && roiPct < BUY_MIN_ROI - 1e-9)
         ? "PASS"
         : referenceBid <= budgetLimit
         ? "BUY"
         : "PASS"
-      : maxSnipeBid > 0 && roiPct >= BUY_MIN_ROI && maxSnipeBid <= budgetLimit
+      : maxSnipeBid > 0 && roiPct >= BUY_MIN_ROI - 1e-9 && maxSnipeBid <= budgetLimit
       ? "BUY"
       : "PASS";
 
