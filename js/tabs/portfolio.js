@@ -441,7 +441,7 @@ function CardValuePanel({ card, computed, onUpdate }) {
   return (
     <>
       {psa.length > 0 && (
-        <div style={{ display: "grid", gridTemplateColumns: psa.length > 2 ? "repeat(auto-fit, minmax(130px, 1fr))" : `repeat(${psa.length + 1}, 1fr)`, gap: 8, alignItems: "start", marginBottom: 8 }}>
+        <div style={{ display: "grid", gridTemplateColumns: psa.length > 2 ? "1fr 1fr" : `repeat(${psa.length + 1}, 1fr)`, gap: 8, alignItems: "start", marginBottom: 8 }}>
           {["raw", ...psa].map((s) => (
             <div key={s}>
               <MiniStat emphasis label={`${gradeSlotLabel(card, s)} value`} value={card[PRICE_SLOT_FIELDS[s]] != null ? fmtMoney(card[PRICE_SLOT_FIELDS[s]]) : "—"} color={card[PRICE_SLOT_FIELDS[s]] != null && !priceTrusted(card, s) ? "#8B90A0" : undefined} />
