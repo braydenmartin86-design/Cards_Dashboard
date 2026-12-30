@@ -137,9 +137,9 @@ function App() {
         storageGet(SAVED_SCANS_STORAGE_KEY),
       ]);
       if (cancelled) return;
-      setCards(withGemRateDates(withoutCardSight(loadedCards ?? DEFAULT_CARDS(), "priceTrend")));
-      setPokemonCards(withGemRateDates(withoutCardSight(loadedPokemon ?? DEFAULT_POKEMON(), "priceTrend")));
-      setBuyList(loadedBuyList ?? []);
+      setCards(withReadableScans(withGemRateDates(withoutCardSight(loadedCards ?? DEFAULT_CARDS(), "priceTrend"))));
+      setPokemonCards(withReadableScans(withGemRateDates(withoutCardSight(loadedPokemon ?? DEFAULT_POKEMON(), "priceTrend"))));
+      setBuyList(withReadableScans(loadedBuyList ?? []));
       setBoxBreaks(loadedBoxBreaks ?? []);
       setTargets(withoutCardSight(loadedTargets ?? DEFAULT_TARGETS(), "priceCheck"));
       setContentPlan(loadedContentPlan ?? []);
@@ -509,9 +509,9 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
   function confirmImport() {
     const data = pendingImport;
     if (!data) return;
-    if (Array.isArray(data.cards)) setCards(withGemRateDates(withoutCardSight(data.cards, "priceTrend")));
-    if (Array.isArray(data.pokemonCards)) setPokemonCards(withGemRateDates(withoutCardSight(data.pokemonCards, "priceTrend")));
-    if (Array.isArray(data.buyList)) setBuyList(data.buyList);
+    if (Array.isArray(data.cards)) setCards(withReadableScans(withGemRateDates(withoutCardSight(data.cards, "priceTrend"))));
+    if (Array.isArray(data.pokemonCards)) setPokemonCards(withReadableScans(withGemRateDates(withoutCardSight(data.pokemonCards, "priceTrend"))));
+    if (Array.isArray(data.buyList)) setBuyList(withReadableScans(data.buyList));
     if (Array.isArray(data.boxBreaks)) setBoxBreaks(data.boxBreaks);
     if (Array.isArray(data.targets)) setTargets(withoutCardSight(data.targets, "priceCheck"));
     if (Array.isArray(data.contentPlan)) setContentPlan(data.contentPlan);

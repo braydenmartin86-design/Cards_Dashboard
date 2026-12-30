@@ -46,6 +46,101 @@ Respond with ONLY valid JSON, no markdown fences, no commentary outside the JSON
 {"centering":"short assessment","corners":"short assessment","edges":"short assessment","surface":"short assessment","predictedGradeLow":number,"predictedGradeHigh":number,"psa10Prob":number,"psa9Prob":number,"belowProb":number,"confidence":"Low"|"Medium"|"High","keyIssues":["short phrase", "short phrase"],"obstruction":"none, or what's blocked and by what (toploader glare, sticker, etc.)","summary":"one or two sentences"}
 psa10Prob + psa9Prob + belowProb must sum to 1. predictedGradeLow/High are PSA-scale numbers (1-10). If a sticker or heavy glare blocks meaningful assessment of any area, confidence must be "Low" regardless of how clean the visible parts look.`;
 
+// Turns the AI's answer (text or already parsed) into a safe result, or null if it has no usable
+// grade in it. Chances always come back as shares that add up to 1.
+function readGradeAnalysis(answer) {
+  let a = answer;
+  if (typeof a === "string") {
+    const start = a.indexOf("{");
+    const end = a.lastIndexOf("}");
+    if (start < 0 || end <= start) return null;
+    try {
+      a = JSON.parse(a.slice(start, end + 1));
+    } catch (e) {
+      return null;
+    }
+  }
+  if (!a || typeof a !== "object" || Array.isArray(a)) return null;
+  const num = (v) => (v == null || v === "" ? NaN : Number(String(v).replace("%", "")));
+  const chances = [a.psa10Prob, a.psa9Prob, a.belowProb].map(num);
+  const total = chances.reduce((s, n) => s + n, 0);
+  if (chances.some((n) => !Number.isFinite(n) || n < 0) || !(total > 0)) return null;
+  const grade = (v) => (Number.isFinite(num(v)) && num(v) >= 1 && num(v) <= 10 ? num(v) : null);
+  const low = grade(a.predictedGradeLow) ?? grade(a.predictedGradeHigh);
+  const high = grade(a.predictedGradeHigh) ?? low;
+  if (low == null) return null;
+  const text = (v) => (v == null ? "" : Array.isArray(v) ? v.join(", ") : String(v));
+  return {
+    ...a,
+    centering: text(a.centering),
+    corners: text(a.corners),
+    edges: text(a.edges),
+    surface: text(a.surface),
+    summary: text(a.summary),
+    obstruction: text(a.obstruction),
+    confidence: text(a.confidence) || "Low",
+    keyIssues: (Array.isArray(a.keyIssues) ? a.keyIssues : a.keyIssues ? [a.keyIssues] : []).map(text),
+    predictedGradeLow: Math.min(low, high),
+    predictedGradeHigh: Math.max(low, high),
+    psa10Prob: chances[0] / total,
+    psa9Prob: chances[1] / total,
+    belowProb: chances[2] / total,
+  };
+}
+
+// Buy Evaluator scans done before 30 Dec 2026 were saved as raw text. Reads those into proper results,
+// and drops any that can't be read so they don't upset the sums.
+function withReadableScans(list) {
+  if (!Array.isArray(list) || !list.some((c) => c && typeof c.gradeAnalysis === "string")) return list;
+  return list.map((c) => (c && typeof c.gradeAnalysis === "string" ? { ...c, gradeAnalysis: readGradeAnalysis(c.gradeAnalysis) } : c));
+}
+
+// The AI function takes one image, so several photos go in side by side (two rows from three up).
+const GRADE_SHEET_MAX = 1800;
+async function gradePhotoSheet(images) {
+  if (images.length === 1) return images[0].base64;
+  const pics = await Promise.all(
+    images.map((p) => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = () => reject(new Error("A photo couldn't be opened"));
+      img.src = `data:image/jpeg;base64,${p.base64}`;
+    }))
+  );
+  const cols = 2;
+  const rows = Math.ceil(pics.length / cols);
+  const gap = 16;
+  const cellW = Math.floor((GRADE_SHEET_MAX - gap) / cols);
+  const cellH = Math.min(Math.floor((GRADE_SHEET_MAX - gap * (rows - 1)) / rows), Math.max(...pics.map((i) => Math.round(i.height * Math.min(1, cellW / i.width)))));
+  const canvas = document.createElement("canvas");
+  canvas.width = cellW * cols + gap;
+  canvas.height = cellH * rows + gap * (rows - 1);
+  const ctx = canvas.getContext("2d");
+  ctx.fillStyle = "#FFFFFF";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  pics.forEach((img, i) => {
+    const scale = Math.min(cellW / img.width, cellH / img.height, 1);
+    const w = img.width * scale;
+    const h = img.height * scale;
+    ctx.drawImage(img, (i % cols) * (cellW + gap) + (cellW - w) / 2, Math.floor(i / cols) * (cellH + gap) + (cellH - h) / 2, w, h);
+  });
+  return canvas.toDataURL("image/jpeg", 0.75).split(",")[1];
+}
+
+// Photos → a grade result. Used by Grade Check and the Buy Evaluator.
+async function gradeFromPhotos(images) {
+  const sheet = await gradePhotoSheet(images);
+  const note = images.length > 1 ? `\n\nThe image shows ${images.length} photos of the SAME card side by side (front, back or close-ups). Assess them together as one card. The white space between them is not part of the card.` : "";
+  // Photos are always converted to JPEG when added, whatever they started as.
+  const result = readGradeAnalysis(await callGeminiAi(GRADE_CHECK_PROMPT + note, sheet, "image/jpeg"));
+  if (!result) throw new Error("UNREADABLE");
+  return result;
+}
+const gradeScanError = (e) =>
+  e && e.message === "UNREADABLE"
+    ? "The AI couldn't grade that photo. Try a sharper, closer photo with the whole card showing."
+    : `The AI reader didn't answer. Wait 10 seconds and try again.${e && e.message ? ` (${String(e.message).slice(0, 140)})` : ""}`;
+
 function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
   const [images, setImages] = useState([]);
   const [analyzing, setAnalyzing] = useState(false);
@@ -115,10 +210,15 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
   }
 
   async function handleFiles(fileList) {
+    setError(null);
     const files = Array.from(fileList).slice(0, 4 - images.length);
     for (const file of files) {
-      const base64 = await fileToBase64(file);
-      setImages((prev) => [...prev, { name: file.name, base64, mediaType: file.type || "image/jpeg", previewUrl: URL.createObjectURL(file) }]);
+      try {
+        const base64 = await fileToBase64(file);
+        setImages((prev) => [...prev, { name: file.name, base64, previewUrl: `data:image/jpeg;base64,${base64}` }]);
+      } catch (e) {
+        setError(`"${file.name}" couldn't be opened here. Use a JPG or PNG, or take a screenshot of the photo.`);
+      }
     }
   }
 
@@ -133,23 +233,10 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     setResult(null);
     setSavedToCard(false);
     try {
-      const firstImage = images[0];
-      const rawAiResponse = await callGeminiAi(
-        GRADE_CHECK_PROMPT, 
-        firstImage ? firstImage.base64 : null, 
-        firstImage ? firstImage.mediaType : "image/jpeg"
-      );
-
-      let parsed = rawAiResponse;
-      if (typeof rawAiResponse === "string") {
-        const cleanJsonText = rawAiResponse.replaceAll("```json", "").replaceAll("```", "").trim();
-        parsed = JSON.parse(cleanJsonText);
-      }
-
-      setResult(parsed);
+      setResult(await gradeFromPhotos(images));
     } catch (e) {
       console.error(e);
-      setError("Couldn't analyze the photo(s) — try again, or with clearer/brighter images.");
+      setError(gradeScanError(e));
     } finally {
       setAnalyzing(false);
     }
@@ -207,14 +294,14 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
           <div key={i} style={{ position: "relative", width: 84, height: 84, borderRadius: 8, overflow: "hidden", border: "1px solid #2C303B" }}>
             <img src={img.previewUrl} alt={img.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
             <div onClick={() => removeImage(i)} style={{ position: "absolute", top: 2, right: 2, background: "#14161Cdd", borderRadius: 999, padding: 2, cursor: "pointer" }}>
-              <X size={12} color="#EDEAE1" />
+              <span role="button" aria-label="Remove photo" style={{ display: "block", width: 16, textAlign: "center", fontSize: 13, lineHeight: "16px", color: "#EDEAE1" }}>×</span>
             </div>
           </div>
         ))}
         {images.length < 4 && (
           <label style={{ width: 84, height: 84, borderRadius: 8, border: "1px dashed #333844", display: "flex", alignItems: "center", justifyContent: "center", cursor: "pointer", color: "#6B7180" }}>
-            <Plus size={20} />
-            <input type="file" accept="image/*" multiple style={{ display: "none" }} onChange={(e) => handleFiles(e.target.files)} />
+            <span style={{ fontSize: 11.5, fontWeight: 600, color: "#C6CAD4", textAlign: "center", lineHeight: 1.3 }}>+ Add<br />photo</span>
+            <input type="file" accept="image/*" multiple style={{ display: "none" }} onChange={(e) => { handleFiles(e.target.files); e.target.value = ""; }} />
           </label>
         )}
       </div>

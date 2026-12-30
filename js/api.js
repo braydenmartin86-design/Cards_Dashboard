@@ -800,6 +800,9 @@ async function callGeminiAi(promptText, imageBase64 = null, mimeType = "image/jp
   if (cleanBase64 && cleanBase64.includes(",")) {
     cleanBase64 = cleanBase64.split(",")[1];
   }
+  // Photos are converted to JPEG on the way in, so go by the data rather than the original file type.
+  if (cleanBase64 && cleanBase64.startsWith("/9j/")) mimeType = "image/jpeg";
+  else if (cleanBase64 && cleanBase64.startsWith("iVBORw0KGgo")) mimeType = "image/png";
 
   for (let i = 0; i < retries; i++) {
     try {
