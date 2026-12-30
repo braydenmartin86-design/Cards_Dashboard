@@ -12,8 +12,12 @@ const LOT_MIN_CARDS = 5;
 const PRICES_OLD_DAYS = 35;
 const PRICES_REMIND_DAYS = 28;
 const NEXT_DUES_KEY = "cardflip_ev_next_steps_due_v1"; // { stepId: "YYYY-MM-DD", or "" when its own date was removed }
+const NEXT_SEEN_KEY = "cardflip_ev_next_steps_seen_v1"; // { stepId: the day a "List by" step first showed up }
+const LIST_WITHIN_DAYS = 7; // time to list a card once the app says to
+const LIST_BATCH_WITHIN_DAYS = 14; // lots and groups of small cards take longer
+const TARGET_SOON_DAYS = 3; // a target like that only jumps the queue this close
 const NEXT_DUE_SOON_DAYS = 7; // from here a dated step goes ahead of the ranking
-const NEXT_WINDOW_DAYS = 14; // how far ahead a selling window or the end of a hold shows up
+const NEXT_WINDOW_DAYS = 14; // how far ahead the end of a hold shows up
 const SELL_BY_BUFFER_DAYS = 7; // list this long before a selling window closes
 
 // ----- Due dates. Local calendar days, so nothing shifts by a day around midnight. -----
@@ -27,12 +31,12 @@ function daysUntil(iso) {
   const now = new Date();
   return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(now.getFullYear(), now.getMonth(), now.getDate())) / 86400000);
 }
-function dueLabel(iso) {
+function dueLabel(iso, listing) {
   const n = daysUntil(iso);
   const [y, m, d] = iso.split("-").map(Number);
   const date = new Date(y, m - 1, d).toLocaleDateString("en-AU", { day: "numeric", month: "short", ...(y !== new Date().getFullYear() && Math.abs(n) > 90 ? { year: "numeric" } : {}) });
-  if (n < 0) return `Overdue: ${date}`;
-  return `Due ${date}${n === 0 ? " (today)" : n === 1 ? " (tomorrow)" : n <= 14 ? ` (${n} days)` : ""}`;
+  if (n < 0) return `Overdue: ${listing ? "list by" : "was due"} ${date}`;
+  return `${listing ? "List by" : "Due"} ${date}${n === 0 ? " (today)" : n === 1 ? " (tomorrow)" : n <= 14 ? ` (${n} days)` : ""}`;
 }
 
 // The day to have a card listed by: a week before its sport's current selling window closes.
@@ -46,6 +50,22 @@ function sellWindowCloses(sport) {
   const by = dayPlus(end, -SELL_BY_BUFFER_DAYS);
   return daysUntil(by) < 0 ? end : by;
 }
+// "Baseball / MLB sells best Mar–May", for the current window or the next one.
+function sellSeasonText(sport) {
+  const row = SEASON_ROWS.find((r) => r.key === sport);
+  if (!row) return "";
+  const now = new Date().getMonth();
+  const sells = (i) => seasonActionForMonth(sport, ((i % 12) + 12) % 12) === "SELL";
+  let first = 0;
+  while (first < 12 && !sells(now + first)) first++;
+  if (first === 12) return "";
+  while (first <= 0 && first > -11 && sells(now + first - 1)) first--;
+  let last = first;
+  while (last < first + 11 && sells(now + last + 1)) last++;
+  const name = (i) => SEASON_MONTHS[(((now + i) % 12) + 12) % 12];
+  return `${row.sport} sells best ${first === last ? `in ${name(first)}` : `${name(first)}–${name(last)}`}.`;
+}
+
 // The first day of its next selling window.
 function sellWindowOpens(sport) {
   const season = seasonalSellCheck(sport);
@@ -137,14 +157,16 @@ function nextSteps(cards, pokemonCards, postage) {
     const wait = sellOrWait(c, listing);
     if (wait && wait.verdict === "wait") {
       const opens = sellWindowOpens(c.sport);
-      if (opens && daysUntil(opens) <= NEXT_WINDOW_DAYS && profit >= NEXT_SMALL_PROFIT) {
+      if (opens && profit >= NEXT_SMALL_PROFIT) {
         add({
           id: `sell:${c.id}`,
           icon: "💰",
           title: `Get ${cardName(c)}${c.grade ? ` (${c.grade})` : ""} ready to list`,
-          why: `Its selling window opens soon. At today's ${fmtMoney(value)} value it's ${profitText(profit)}.${vault}`,
+          why: `Its selling window is close, so have photos and a price of about ${fmtMoney(value * 1.1)} ready. At today's ${fmtMoney(value)} value it's ${profitText(profit)}.${vault}`,
           worth: profit,
           tab,
+          listing: true,
+          dueWhy: sellSeasonText(c.sport),
           due: opens,
         });
       }
@@ -162,7 +184,13 @@ function nextSteps(cards, pokemonCards, postage) {
       why: `List it around ${fmtMoney(price)} with offers on. Sold at its ${fmtMoney(value)} value, that's ${profitText(profit)}${c.location === "ShipMyCards Vault" ? "" : " before postage"}.${listing.lowConfidence ? " The price is a weak one, so check recent sales first." : ""}${vault}`,
       worth: profit,
       tab,
+      listing: true,
+      // In season the window sets the date. Out of season there's no deadline, so it gets a week,
+      // and never later than the day the window opens.
       due: sellWindowCloses(c.sport),
+      within: LIST_WITHIN_DAYS,
+      latest: sellWindowOpens(c.sport),
+      dueWhy: [sellSeasonText(c.sport), wait && wait.verdict === "listHigh" ? "Listed a bit high now, it's already up when buyers come back." : wait && !wait.season.isGoodTiming ? "Waiting for that isn't worth it on this card." : ""].filter(Boolean).join(" "),
     });
   }
 
@@ -175,6 +203,9 @@ function nextSteps(cards, pokemonCards, postage) {
       icon: "💰",
       title: small.length === 1 ? `List ${cardName(small[0].c)}` : `List your ${small.length} smaller wins`,
       why: `${names.slice(0, 6).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}. ${profitText(total).replace(/^a/, "A")} ${small.length === 1 ? "" : "between them "}before postage. Charge postage on top, or it eats the profit.`,
+      listing: true,
+      within: LIST_BATCH_WITHIN_DAYS,
+      batch: true, // shows its date but never jumps ahead of a valuable card
       worth: total * 0.5,
       tab: small.every((x) => x.c.sport === "Pokémon") ? "pokemon" : "portfolio",
     });
@@ -210,6 +241,10 @@ function nextSteps(cards, pokemonCards, postage) {
       icon: "📦",
       title: `Sell your cheap ${sport} cards as lots`,
       why: `${g.n} raw cards worth under ${fmtMoney(LOT_CARD_MAX)} each, ${fmtMoney(g.value)} in total. Group them by team or player instead of listing them one by one. Expect less than the full total.`,
+      listing: true,
+      dueWhy: sellSeasonText(sport),
+      within: LIST_BATCH_WITHIN_DAYS,
+      batch: true, // shows its date but never jumps ahead of a valuable card
       worth: g.value * 0.5,
       tab: sport === "Pokémon" ? "pokemon" : "portfolio",
     });
@@ -242,22 +277,40 @@ function nextSteps(cards, pokemonCards, postage) {
 function NextSteps({ cards, pokemonCards, setTab }) {
   const [aside, setAside] = useState({});
   const [dues, setDues] = useState({});
+  const [seen, setSeen] = useState(null); // null until loaded
   const [editing, setEditing] = useState(null); // { id, date } of the step whose date is being changed
   const [showAll, setShowAll] = useState(false);
   const [postage, setPostage] = useState(PLANNER_DEFAULTS.shipHomeCost);
   useEffect(() => {
     storageGet(NEXT_STEPS_KEY).then((s) => s && typeof s === "object" && setAside(s));
     storageGet(NEXT_DUES_KEY).then((s) => s && typeof s === "object" && setDues(s));
+    storageGet(NEXT_SEEN_KEY).then((s) => setSeen(s && typeof s === "object" ? s : {}));
     storageGet(BUDGET_STORAGE_KEY).then((b) => b && b.planner && b.planner.shipHomeCost != null && setPostage(b.planner.shipHomeCost));
   }, []);
   const ranked = useMemo(() => nextSteps(cards, pokemonCards, postage), [cards, pokemonCards, postage]);
+  // "List by" counts from the day the step first showed up, so the date stays put. Steps that are gone
+  // are forgotten, so a card that comes back starts fresh.
+  useEffect(() => {
+    if (!seen || !ranked.length) return;
+    const ids = ranked.filter((s) => s.within).map((s) => s.id);
+    const next = Object.fromEntries(ids.map((id) => [id, seen[id] || isoDay(new Date())]));
+    if (ids.length === Object.keys(seen).length && ids.every((id) => seen[id])) return;
+    setSeen(next);
+    storageSet(NEXT_SEEN_KEY, next);
+  }, [ranked, seen]);
+  function appDue(s) {
+    if (s.due || !s.within) return s.due || null;
+    const by = dayPlus((seen && seen[s.id]) || isoDay(new Date()), s.within);
+    return s.latest && s.latest < by ? s.latest : by;
+  }
+
   // Your own date beats the app's. Anything overdue or due this week comes first, soonest at the top;
   // the rest stay in money order.
   const steps = useMemo(() => {
-    const dated = ranked.map((s) => ({ ...s, due: dues[s.id] !== undefined ? dues[s.id] || null : s.due || null }));
-    const soon = (s) => Boolean(s.due) && daysUntil(s.due) <= NEXT_DUE_SOON_DAYS;
+    const dated = ranked.map((s) => ({ ...s, due: dues[s.id] !== undefined ? dues[s.id] || null : appDue(s), target: dues[s.id] === undefined && !s.due && Boolean(s.within) }));
+    const soon = (s) => Boolean(s.due) && !(s.target && s.batch) && daysUntil(s.due) <= (s.target ? TARGET_SOON_DAYS : NEXT_DUE_SOON_DAYS);
     return [...dated.filter(soon).sort((a, b) => a.due.localeCompare(b.due)), ...dated.filter((s) => !soon(s))];
-  }, [ranked, dues]);
+  }, [ranked, dues, seen]);
   const isAside = (s) => aside[s.id] && (Date.now() - new Date(aside[s.id]).getTime()) / 86400000 < NEXT_STEPS_HIDE_DAYS;
   const open = steps.filter((s) => !isAside(s));
   const hidden = steps.length - open.length;
@@ -274,6 +327,12 @@ function NextSteps({ cards, pokemonCards, setTab }) {
     storageSet(NEXT_DUES_KEY, next);
   }
   function putAside(id) {
+    // Its "List by" time starts again when it comes back.
+    if (seen && seen[id]) {
+      const again = { ...seen, [id]: dayPlus(isoDay(new Date()), NEXT_STEPS_HIDE_DAYS) };
+      setSeen(again);
+      storageSet(NEXT_SEEN_KEY, again);
+    }
     if (dues[id]) {
       const { [id]: _done, ...left } = dues;
       setDues(left);
@@ -294,7 +353,7 @@ function NextSteps({ cards, pokemonCards, setTab }) {
             <div style={{ fontSize: 13.5, fontWeight: 600, color: "#EDEAE1" }}>{i + 1}. {s.icon} {s.title}</div>
             <div style={{ fontSize: 12.5, color: "#A7ADBB", lineHeight: 1.55, marginTop: 2 }}>{s.why}</div>
             {s.due && !(editing && editing.id === s.id) && (
-              <div style={{ fontSize: 12, fontWeight: 700, marginTop: 4, color: daysUntil(s.due) < 0 ? "#E38A73" : daysUntil(s.due) <= NEXT_DUE_SOON_DAYS ? "#DCB539" : "#8B90A0" }}>📅 {dueLabel(s.due)}</div>
+              <div style={{ fontSize: 12, fontWeight: 700, marginTop: 4, color: daysUntil(s.due) < 0 ? "#E38A73" : daysUntil(s.due) <= NEXT_DUE_SOON_DAYS ? "#DCB539" : "#8B90A0" }}>📅 {dueLabel(s.due, s.listing)}{s.dueWhy && <span style={{ color: "#8B90A0", fontWeight: 400 }}> · {s.dueWhy}</span>}</div>
             )}
             {editing && editing.id === s.id && (
               <div style={{ display: "flex", gap: 6, alignItems: "center", flexWrap: "wrap", marginTop: 6 }}>
