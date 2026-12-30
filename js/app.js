@@ -395,6 +395,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       rawAvg: grade ? null : target.rawAvg ?? target.marketPrice ?? null,
       psa8Avg: grade ? null : target.psa8Avg ?? null,
       psa8: target.psa8,
+      ...(target.buyFor === "hold" ? { holdManual: true, holdUntil: addMonthsIso(6), holdNote: "Bought to hold" } : {}),
       psa9Avg: target.psa9Avg ?? (isNineGrade ? target.marketPrice : null),
       psa10Avg: target.psa10Avg ?? (isTenGrade ? target.marketPrice : null),
       gradingService: target.gradingService || "PSA via Australia",
