@@ -1054,7 +1054,9 @@ function computePokemonCard(c) {
 }
 // ===== Buy Evaluator engine =====
 
-// ===== Buy Evaluator engine =====
+// The least profit worth buying for, as a share of the bid. The max bid leaves this much, and a card
+// needs it to be a BUY.
+const BUY_MIN_ROI = 0.2;
 
 function computeBuy(b) {
   const usingSMC = b.shipMyCards === "ShipMyCards";
@@ -1063,10 +1065,8 @@ function computeBuy(b) {
   const fees = sellingFeePct(b); // Default 13% eBay/platform fees if not passed
 
   const gradeLevel = (b.psaLevel || "").toLowerCase();
-  let riskAdjust = 0;
-  if (b.rawGraded === "Raw") riskAdjust = -0.1;
-  else if (gradeLevel.includes("9")) riskAdjust = 0;
-  else if (gradeLevel.includes("10")) riskAdjust = 0.1;
+  // Share taken off the sale price for risk. A raw card's photos can hide flaws; a slab's grade is known.
+  const riskAdjust = b.rawGraded === "Raw" ? 0.1 : 0;
 
   // Raw/PSA 9/PSA 10 averages from up to 2 logged sales each
   const rawAvg = avgOfSales(b.rawSale1, b.rawSale2);
@@ -1102,7 +1102,8 @@ function computeBuy(b) {
   const shipping = Number(b.shipping) || 0;
   const breakevenBid = adjMarketValue - feeDollar - holdingFee - shipping;
   const effectiveMult = Math.min(heatMult * valueMult, 1);
-  const maxSnipeBid = Math.max(0, breakevenBid * effectiveMult);
+  // Rounded down to the cent so bidding exactly this still clears the minimum.
+  const maxSnipeBid = Math.max(0, Math.floor(((breakevenBid * effectiveMult) / (1 + BUY_MIN_ROI)) * 100) / 100);
 
   const currentBid = Number(b.currentBid) || 0;
   const referenceBid = currentBid > 0 ? currentBid : maxSnipeBid;
@@ -1110,19 +1111,18 @@ function computeBuy(b) {
   const estProfit = adjMarketValue - (referenceBid + feeDollar + holdingFee + shipping);
   const roiPct = referenceBid > 0 ? estProfit / referenceBid : null;
 
-// Target ROI threshold: 20% minimum (0.20)
-  const MIN_ROI_THRESHOLD = 0.20;
-
+  // Blank or 0 means no limit was set.
+  const budgetLimit = Number(b.maxBudget) > 0 ? Number(b.maxBudget) : Infinity;
   const decision =
     marketPrice <= 0
       ? null
       : currentBid > 0
-      ? estProfit <= 0 || (roiPct != null && roiPct < MIN_ROI_THRESHOLD)
+      ? estProfit <= 0 || (roiPct != null && roiPct < BUY_MIN_ROI)
         ? "PASS"
-        : referenceBid <= (b.maxBudget ?? Infinity)
+        : referenceBid <= budgetLimit
         ? "BUY"
         : "PASS"
-      : maxSnipeBid > 0 && roiPct >= MIN_ROI_THRESHOLD && maxSnipeBid <= (b.maxBudget ?? Infinity)
+      : maxSnipeBid > 0 && roiPct >= BUY_MIN_ROI && maxSnipeBid <= budgetLimit
       ? "BUY"
       : "PASS";
 
