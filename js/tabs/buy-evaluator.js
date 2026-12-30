@@ -31,6 +31,7 @@ function newBuyTarget() {
     shipMyCards: "None",
     currentBid: "",
     maxBudget: 50,
+    buyFor: "flip",
     listingType: "Auction",
     biddingStatus: "Watching",
     quantity: 1,
@@ -261,7 +262,7 @@ const GAP_ZONE_STYLE = {
   "NO-BUY": { color: "#B4472E", label: "🔴 No-buy zone" },
 };
 
-const BUY_DECISION_COLOR = { BUY: "#4E8B6B", OFFER: "#2FA89A", "SMALL PROFIT": "#C9A227", PASS: "#B4472E" };
+const BUY_DECISION_COLOR = { BUY: "#4E8B6B", "BUY TO HOLD": "#5C9BD1", OFFER: "#2FA89A", "SMALL PROFIT": "#C9A227", PASS: "#B4472E" };
 const buyDecisionColor = (t) => BUY_DECISION_COLOR[t.decision] || "#5C6270";
 const maxPriceLabel = (t) => (t.fixedPrice ? "Most to pay" : "Max snipe bid (ceiling)");
 
@@ -272,13 +273,38 @@ function buyReason(t) {
   const max = fmtMoney(t.maxSnipeBid);
   const word = t.fixedPrice ? "asking price" : "current bid";
   if (t.decision === "BUY") return price > 0 ? `At this ${word} it should make at least 20%.` : `Worth it up to ${max}.`;
+  if (t.decision === "BUY TO HOLD") return price > 0 ? "A fair price if you believe in the player. There's no profit in it today." : `A fair price to hold at up to ${max}.`;
+  if (t.decision === "OFFER" && t.forHold) return "Above market price, so try an offer before paying it.";
   if (t.decision === "OFFER") return "Too dear at the asking price, but worth an offer.";
   if (t.decision === "SMALL PROFIT")
     return `Only about ${fmtMoney(t.estProfit)} profit, so one small surprise wipes it out. Best for cards that sell often. ${max} or less makes it a BUY.`;
+  if (t.forHold && t.passReason === "price" && !t.takesOffers) return `That's more than the card sells for once postage is added. ${max} is the most to pay, even to hold.`;
   if (t.passReason === "costs") return "Postage and fees cost more than this card is worth.";
   if (t.passReason === "budget") return `The numbers could work, but not within your ${fmtMoney(Number(t.maxBudget))} max budget for this card. Raise the budget below if you're happy to spend more.`;
   if (t.takesOffers) return `You'd need it for about ${fmtMoney(Math.min(t.maxSnipeBid, Number(t.maxBudget) > 0 ? Number(t.maxBudget) : Infinity))}, too far under the asking price for an offer to be worth sending.`;
   return t.fixedPrice ? `It would need to drop to ${max}. Save it on eBay and watch for a price cut or an offer from the seller.` : `The bid is already past what leaves a profit. ${max} was the most to pay.`;
+}
+
+// For cards bought to hold: what has to happen for it to pay off.
+function BuyHoldBox({ t }) {
+  if (!t.forHold || t.riseToEven == null || t.decision === "PASS") return null;
+  const pct = (n) => `${Math.ceil(n * 100 - 1e-6)}%`;
+  return (
+    <div style={{ border: "1px solid #5C9BD166", borderRadius: 8, padding: "10px 12px", background: "#5C9BD112", marginBottom: 10, fontSize: 12.5, color: "#C6CAD4", lineHeight: 1.55 }}>
+      <b style={{ color: "#EDEAE1" }}>{t.riseToEven > 0.005 ? `It has to go up ${pct(t.riseToEven)} for you to break even` : "You'd break even at today's price"}</b>, and {pct(t.riseToProfit)} to make 20%.
+      <div style={{ fontSize: 11.5, color: "#8B90A0" }}>When you win or buy it, it goes into My Cards on hold for 6 months, so the app won't tell you to sell before then.</div>
+    </div>
+  );
+}
+function BuyForPicker({ value, onChange }) {
+  return (
+    <Field label="Why are you buying it?">
+      <select value={value === "hold" ? "hold" : "flip"} onChange={(e) => onChange(e.target.value)}>
+        <option value="flip">To flip</option>
+        <option value="hold">To hold long term</option>
+      </select>
+    </Field>
+  );
 }
 
 function BuyOfferBox({ t, onSent }) {
@@ -293,7 +319,7 @@ function BuyOfferBox({ t, onSent }) {
         <div>The asking price is already a BUY, so it's just worth trying for less. If they say no, pay the {fmtMoney(Number(t.currentBid))}.</div>
       ) : (
         <div>
-          If they counter, <b style={{ color: "#EDEAE1" }}>{fmtMoney(o.max)}</b> or less is a good buy.
+          If they counter, <b style={{ color: "#EDEAE1" }}>{fmtMoney(o.max)}</b> or less {t.forHold ? "is a fair price to hold at" : "is a good buy"}.
           {o.limit > o.max && <> Walk away above <b style={{ color: "#EDEAE1" }}>{fmtMoney(o.limit)}</b>.</>}
         </div>
       )}
@@ -539,7 +565,7 @@ function BuyRow({ t, onClick }) {
         <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8 }}>
           <MiniStat label="Market price" value={fmtMoney(t.marketPrice)} />
           <MiniStat label={maxPriceLabel(t)} value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
-          <MiniStat label={hasActual ? "Actual profit" : "Est. profit"} value={fmtMoney(hasActual ? t.actualProfit : t.estProfit)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
+          <MiniStat label={hasActual ? "Actual profit" : t.forHold ? "If sold now" : "Est. profit"} value={fmtMoney(hasActual ? t.actualProfit : t.estProfit)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
           <MiniStat label={hasActual ? "Actual ROI %" : "ROI %"} value={fmtPct(hasActual ? t.actualROIPct : t.roiPct)} color={(hasActual ? t.actualProfit : t.estProfit) >= 0 ? "#4E8B6B" : "#B4472E"} />
         </div>
       ) : (
@@ -571,7 +597,7 @@ function BuyCostLine({ t }) {
       {postageMissing(t) ? (
         <div style={{ color: "#C9A227" }}>⚠️ No postage entered, so these numbers look better than they are. Add it below, or 0 if it's free.</div>
       ) : (
-        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already allowed for. Paying the {fmtMoney(t.maxSnipeBid)} maximum still leaves about 20% profit if it sells at the expected price.</div>
+        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already allowed for. {t.forHold ? `The most to pay is market price, less if postage is high (${fmtMoney(t.maxSnipeBid)} here).` : `Paying the ${fmtMoney(t.maxSnipeBid)} maximum still leaves about 20% profit if it sells at the expected price.`}</div>
       )}
     </div>
   );
@@ -632,6 +658,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
           </span>
         )}
         {t.decision && <div style={{ fontSize: 13, color: "#C6CAD4", lineHeight: 1.5, marginBottom: 10 }}>{buyReason(t)}</div>}
+        <BuyHoldBox t={t} />
         <BuyOfferBox t={t} onSent={(amount) => onUpdate(t.id, { biddingStatus: "Offer Sent", paidAmount: amount })} />
 
         {justPromoted && (
@@ -644,7 +671,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
           <div style={{ display: "grid", gridTemplateColumns: "repeat(4, 1fr)", gap: 8, marginBottom: 6 }}>
             <MiniStat label="Market price" value={fmtMoney(t.marketPrice)} />
             <MiniStat label={maxPriceLabel(t)} value={fmtMoney(t.maxSnipeBid)} color="#C9A227" emphasis />
-            <MiniStat label="Est. profit" value={fmtMoney(t.estProfit)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
+            <MiniStat label={t.forHold ? "If sold now" : "Est. profit"} value={fmtMoney(t.estProfit)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
             <MiniStat label="ROI %" value={fmtPct(t.roiPct)} color={t.estProfit >= 0 ? "#4E8B6B" : "#B4472E"} />
           </div>
         ) : (
@@ -684,6 +711,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
         </div>
 
         <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
+          <BuyForPicker value={t.buyFor} onChange={(buyFor) => onUpdate(t.id, { buyFor })} />
           <Field label="Listing type">
             <select value={t.listingType} onChange={(e) => onUpdate(t.id, { listingType: e.target.value })}>
               {LISTING_TYPES.map((x) => <option key={x}>{x}</option>)}
@@ -1155,6 +1183,7 @@ function BuyModal({ onClose, onSave }) {
               </select>
             </Field>
           </div>
+          <BuyForPicker value={form.buyFor} onChange={(buyFor) => setForm({ ...form, buyFor })} />
           <Field label="Listing type">
             <select value={preview.listingType} onChange={(e) => setForm({ ...form, listingType: e.target.value })}>
               {LISTING_TYPES.map((x) => <option key={x}>{x}</option>)}
@@ -1174,6 +1203,7 @@ function BuyModal({ onClose, onSave }) {
                   <MiniStat label="Decision" value={preview.decision || "—"} color={buyDecisionColor(preview)} emphasis />
                 </div>
                 <div style={{ fontSize: 12.5, color: "#C6CAD4", marginBottom: 8, lineHeight: 1.5 }}>{buyReason(preview)}</div>
+                <BuyHoldBox t={preview} />
                 <BuyOfferBox t={preview} />
                 {form.rawGraded === "Raw" && (preview.rawGGRBuy != null || preview.gradedEVBuy != null) && (
                   <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 8, marginBottom: 8 }}>

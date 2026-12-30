@@ -16,7 +16,7 @@ function Home({ cards, pokemonCards, targets, boxBreaks, salesItems, buyList, co
   }, [allEnriched]);
 
   const buyComputed = useMemo(() => buyList.map(computeBuy), [buyList]);
-  const readyToBuy = buyComputed.filter((t) => (t.decision === "BUY" || t.decision === "OFFER") && t.biddingStatus === "Watching");
+  const readyToBuy = buyComputed.filter((t) => ["BUY", "BUY TO HOLD", "OFFER"].includes(t.decision) && t.biddingStatus === "Watching");
   const bidsPlaced = buyComputed.filter((t) => ["Bid Placed", "Offer Sent"].includes(t.biddingStatus));
 
   const boxTotalsAll = useMemo(() => {

@@ -1097,6 +1097,9 @@ const BUY_MIN_ROI = 0.2;
 const BUY_SMALL_ROI = 0.1;
 // Offers further below the asking price than this rarely get an answer, so it's a PASS instead.
 const OFFER_MIN_SHARE = 0.7;
+// Buying to hold: fine to pay market price, as long as postage and handling don't push the whole cost
+// more than this far above it.
+const HOLD_MAX_OVER = 0.1;
 const LISTING_TYPES = ["Auction", "Buy It Now", "Buy It Now or offer"];
 
 const roundOffer = (n) => (n >= 10 ? Math.floor(n) : Math.floor(n * 2) / 2);
@@ -1164,7 +1167,11 @@ function computeBuy(b) {
   const takesOffers = listingType === "Buy It Now or offer";
   const effectiveMult = fixedPrice ? 1 : Math.min(heatMult * valueMult, 1);
   // Rounded down to the cent so bidding exactly this still clears the minimum.
-  const maxSnipeBid = Math.max(0, Math.floor(((breakevenBid * effectiveMult) / (1 + BUY_MIN_ROI)) * 100) / 100);
+  const flipMax = Math.max(0, Math.floor(((breakevenBid * effectiveMult) / (1 + BUY_MIN_ROI)) * 100) / 100);
+
+  const forHold = b.buyFor === "hold";
+  const holdMax = Math.max(0, Math.floor(Math.min(marketPrice, marketPrice * (1 + HOLD_MAX_OVER) - shipping - holdingFee) * 100) / 100);
+  const maxSnipeBid = forHold ? Math.max(holdMax, flipMax) : flipMax;
 
   const currentBid = Number(b.currentBid) || 0;
   const referenceBid = currentBid > 0 ? currentBid : maxSnipeBid;
@@ -1176,7 +1183,7 @@ function computeBuy(b) {
   const budgetLimit = Number(b.maxBudget) > 0 ? Number(b.maxBudget) : Infinity;
   const affordable = Math.min(maxSnipeBid, budgetLimit);
   const offer = takesOffers && marketPrice > 0 && currentBid > 0
-    ? offerPlan(currentBid, affordable, Math.min(budgetLimit, Math.floor((breakevenBid / (1 + BUY_SMALL_ROI)) * 100) / 100))
+    ? offerPlan(currentBid, affordable, forHold ? affordable : Math.min(budgetLimit, Math.floor((breakevenBid / (1 + BUY_SMALL_ROI)) * 100) / 100))
     : null;
   let decision = null;
   let passReason = null;
@@ -1186,15 +1193,22 @@ function computeBuy(b) {
       decision = "PASS";
       passReason = "costs";
     } else if (clears(BUY_MIN_ROI) && referenceBid <= budgetLimit) decision = "BUY";
+    else if (forHold && referenceBid <= maxSnipeBid && referenceBid <= budgetLimit) decision = "BUY TO HOLD";
     else if (offer && !offer.askIsFine) decision = "OFFER";
-    else if (clears(BUY_SMALL_ROI) && referenceBid <= budgetLimit) decision = "SMALL PROFIT";
+    else if (!forHold && clears(BUY_SMALL_ROI) && referenceBid <= budgetLimit) decision = "SMALL PROFIT";
     else {
       decision = "PASS";
       // Would it be a yes without your budget for this card?
       const offerWithoutLimit = takesOffers && budgetLimit < maxSnipeBid ? offerPlan(currentBid, maxSnipeBid, maxSnipeBid) : null;
-      passReason = clears(BUY_SMALL_ROI) || offerWithoutLimit ? "budget" : "price";
+      passReason = clears(BUY_SMALL_ROI) || offerWithoutLimit || (forHold && referenceBid <= maxSnipeBid) ? "budget" : "price";
     }
   }
+
+  // How far today's price has to climb before a held card breaks even, and before it makes 20%.
+  const allIn = (Number(b.paidAmount) > 0 && b.biddingStatus === "Won" ? Number(b.paidAmount) : referenceBid) + shipping + holdingFee;
+  const netNow = marketPrice * (1 - fees);
+  const riseToEven = forHold && netNow > 0 ? Math.max(0, allIn / netNow - 1) : null;
+  const riseToProfit = forHold && netNow > 0 ? Math.max(0, (allIn * (1 + BUY_MIN_ROI)) / netNow - 1) : null;
 
   // Worth grading after buying? ONLY calculated for RAW cards
   let rawGGRBuy = null, psa8GGRBuy = null, psa9GGRBuy = null, psa10GGRBuy = null, gradedEVBuy = null, gradeCallBuy = null;
@@ -1262,6 +1276,9 @@ function computeBuy(b) {
     roiPct,
     decision,
     passReason,
+    forHold,
+    riseToEven,
+    riseToProfit,
     offer,
     listingType,
     fixedPrice,
