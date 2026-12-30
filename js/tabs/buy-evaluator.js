@@ -25,7 +25,7 @@ function newBuyTarget() {
     psa10Prob: 0.35,
     psa9Prob: 0.45,
     feesPct: 0.13,
-    shipping: 0,
+    shipping: "", // blank = not entered yet, 0 = free
     shipMyCards: "None",
     currentBid: "",
     maxBudget: 50,
@@ -490,6 +490,33 @@ function BuyRow({ t, onClick }) {
       ) : (
         <div style={{ fontSize: 12, color: "#6B7180" }}>Add sale prices to calculate your max bid — click to open.</div>
       )}
+      <div style={{ fontSize: 12, marginTop: 8, color: postageMissing(t) ? "#C9A227" : "#8B90A0" }}>
+        {postageMissing(t) ? "⚠️ No postage entered" : Number(t.shipping) > 0 ? `📮 Postage ${fmtMoney(Number(t.shipping))} included` : "📮 Free postage"}
+      </div>
+    </div>
+  );
+}
+
+const postageMissing = (t) => t.shipping === "" || t.shipping == null;
+
+// Everything it takes to get the card: price + postage + ShipMyCards handling.
+function BuyCostLine({ t }) {
+  const bid = Number(t.paidAmount) > 0 && t.biddingStatus === "Won" ? Number(t.paidAmount) : Number(t.currentBid) || 0;
+  const price = bid > 0 ? bid : t.maxSnipeBid || 0;
+  const postage = Number(t.shipping) || 0;
+  const parts = [
+    `${fmtMoney(price)} ${bid > 0 ? (t.biddingStatus === "Won" ? "paid" : "bid") : "max bid"}`,
+    postageMissing(t) ? null : postage > 0 ? `${fmtMoney(postage)} postage` : "free postage",
+    t.holdingFee > 0 ? `${fmtMoney(t.holdingFee)} ShipMyCards handling` : null,
+  ].filter(Boolean);
+  return (
+    <div style={{ fontSize: 12.5, color: "#C6CAD4", marginBottom: 10, lineHeight: 1.5 }}>
+      {price > 0 && <div>Total cost: <b style={{ color: "#EDEAE1" }}>{fmtMoney(price + postage + t.holdingFee)}</b> ({parts.join(" + ")})</div>}
+      {postageMissing(t) ? (
+        <div style={{ color: "#C9A227" }}>⚠️ No postage entered, so the max bid and profit look better than they are. Add it below, or 0 if it's free.</div>
+      ) : (
+        <div style={{ fontSize: 11.5, color: "#8B90A0" }}>Postage is already taken off your max bid. Bidding the full max only breaks even.</div>
+      )}
     </div>
   );
 }
@@ -572,6 +599,7 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
               : "No current bid logged — profit/ROI assumes you pay the full ceiling."}
           </div>
         )}
+        {t.marketPrice > 0 && <BuyCostLine t={t} />}
         {t.alreadyOverMax && (
           <div style={{ fontSize: 12, color: "#B4472E", marginBottom: 10 }}>
             ⚠️ Current bid ({fmtMoney(Number(t.currentBid))}) is already above your max snipe bid — pass.
@@ -606,9 +634,18 @@ function BuyDetailModal({ t, onUpdate, onRemove, onWin, onClose }) {
           <TierPriceInput label="PSA 10" sale1={t.psa10Sale1} sale2={t.psa10Sale2} onChange1={(v) => onUpdate(t.id, { psa10Sale1: v })} onChange2={(v) => onUpdate(t.id, { psa10Sale2: v })} />
         </div>
 
-        <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 10, alignItems: "end", marginBottom: 10 }}>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))", gap: 10, alignItems: "end", marginBottom: 10 }}>
           <Field label="Current bid (optional)">
             <input type="number" step="0.01" value={t.currentBid} onChange={(e) => onUpdate(t.id, { currentBid: e.target.value })} />
+          </Field>
+          <Field label="Postage to you (A$)">
+            <input type="number" min="0" step="0.01" placeholder="0 if free" value={t.shipping ?? ""} onChange={(e) => onUpdate(t.id, { shipping: e.target.value })} />
+          </Field>
+          <Field label="Use ShipMyCards?">
+            <select value={t.shipMyCards || "None"} onChange={(e) => onUpdate(t.id, { shipMyCards: e.target.value })}>
+              <option value="None">No</option>
+              <option value="ShipMyCards">Yes (+$4.50)</option>
+            </select>
           </Field>
           <Field label="Max budget">
             <input type="number" step="0.01" value={t.maxBudget} onChange={(e) => onUpdate(t.id, { maxBudget: e.target.value === "" ? "" : Number(e.target.value) })} />
@@ -956,7 +993,7 @@ function BuyModal({ onClose, onSave }) {
       player: form.player.trim() || "Unnamed card",
       bidders: Number(form.bidders) || 0,
       watchers: Number(form.watchers) || 0,
-      shipping: Number(form.shipping) || 0,
+      shipping: form.shipping === "" || form.shipping == null ? "" : Number(form.shipping) || 0,
       currentBid: form.currentBid === "" ? "" : Number(form.currentBid),
       maxBudget: Number(form.maxBudget) || 0,
       quantity: Number(form.quantity) || 1,
@@ -1051,7 +1088,7 @@ function BuyModal({ onClose, onSave }) {
             </div>
           )}
           <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 10 }}>
-            <Field label="Shipping"><input type="number" step="0.01" value={form.shipping} onChange={(e) => setForm({ ...form, shipping: e.target.value })} /></Field>
+            <Field label="Postage to you (A$)"><input type="number" min="0" step="0.01" placeholder="0 if free" value={form.shipping} onChange={(e) => setForm({ ...form, shipping: e.target.value })} /></Field>
             <Field label="Use ShipMyCards?">
               <select value={form.shipMyCards} onChange={(e) => setForm({ ...form, shipMyCards: e.target.value })}>
                 <option value="None">No</option>
