@@ -127,12 +127,19 @@ async function gradePhotoSheet(images) {
   return canvas.toDataURL("image/jpeg", 0.75).split(",")[1];
 }
 
+// Tells the AI how old the card is, so it doesn't grade a 1986 card like a new one.
+function gradeYearNote(card) {
+  const year = card ? cardYear(card) : null;
+  if (year == null) return "";
+  return `\n\nThis card is from ${year}.${year <= PSA8_UNTIL_YEAR ? " Cards this old rarely get a 10. Look hard for whitened edges, soft corners, print marks, wax or gum stains and yellowing, and be cautious with the chances of a 9 or 10." : ""}`;
+}
+
 // Photos → a grade result. Used by Grade Check and the Buy Evaluator.
-async function gradeFromPhotos(images) {
+async function gradeFromPhotos(images, card) {
   const sheet = await gradePhotoSheet(images);
   const note = images.length > 1 ? `\n\nThe image shows ${images.length} photos of the SAME card side by side (front, back or close-ups). Assess them together as one card. The white space between them is not part of the card.` : "";
   // Photos are always converted to JPEG when added, whatever they started as.
-  const result = readGradeAnalysis(await callGeminiAi(GRADE_CHECK_PROMPT + note, sheet, "image/jpeg"));
+  const result = readGradeAnalysis(await callGeminiAi(GRADE_CHECK_PROMPT + gradeYearNote(card) + note, sheet, "image/jpeg"));
   if (!result) throw new Error("UNREADABLE");
   return result;
 }
@@ -234,7 +241,7 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     setResult(null);
     setSavedToCard(false);
     try {
-      setResult(await gradeFromPhotos(images));
+      setResult(await gradeFromPhotos(images, linkedCard || form));
     } catch (e) {
       console.error(e);
       setError(gradeScanError(e));
@@ -243,6 +250,7 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     }
   }
 
+  const odds = result ? gradeOddsFor({ ...(linkedCard || { card: form.card }), gradeAnalysis: result }) : null;
   const ev = useMemo(() => {
     if (!result) return null;
     const paid = Number(form.paid) || 0;
@@ -264,9 +272,9 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
     let expectedRevenue = null;
     if (haveGradedComps) {
       expectedRevenue =
-        (psa10Avg ?? 0) * (1 - fees) * result.psa10Prob +
-        (psa9Avg ?? 0) * (1 - fees) * result.psa9Prob +
-        (belowAvg ?? 0) * (1 - fees) * result.belowProb;
+        (psa10Avg ?? 0) * (1 - fees) * odds.p10 +
+        (psa9Avg ?? 0) * (1 - fees) * odds.p9 +
+        (belowAvg ?? 0) * (1 - fees) * odds.below;
       gradedProfit = expectedRevenue - totalCostGraded;
     }
 
@@ -398,9 +406,9 @@ function GradeCheck({ cards, pokemonCards, onUpdateCardIn }) {
               </div>
             )}
             <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8 }}>
-              <MiniStat label="PSA 10 chance" value={fmtPct(result.psa10Prob)} />
-              <MiniStat label="PSA 9 chance" value={fmtPct(result.psa9Prob)} />
-              <MiniStat label="PSA 8-or-below chance" value={fmtPct(result.belowProb)} />
+              <MiniStat label="PSA 10 chance" value={fmtPct(odds.p10)} />
+              <MiniStat label="PSA 9 chance" value={fmtPct(odds.p9)} />
+              <MiniStat label="PSA 8-or-below chance" value={fmtPct(odds.below)} />
             </div>
             {linkedId && onUpdateCardIn && (
               <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid #24272F", display: "flex", alignItems: "center", gap: 10 }}>

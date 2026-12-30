@@ -395,6 +395,7 @@ const activeCards = isPokemon ? (pokemonCards || []) : (cards || []);
       rawAvg: grade ? null : target.rawAvg ?? target.marketPrice ?? null,
       psa8Avg: grade ? null : target.psa8Avg ?? null,
       psa8: target.psa8,
+      ...(!grade && target.setGemRate !== "" && target.setGemRate != null ? { setGemRate: Number(target.setGemRate), setGemRateAt: new Date().toISOString().slice(0, 10) } : {}),
       ...(target.buyFor === "hold" ? { holdManual: true, holdUntil: addMonthsIso(6), holdNote: "Bought to hold" } : {}),
       psa9Avg: target.psa9Avg ?? (isNineGrade ? target.marketPrice : null),
       psa10Avg: target.psa10Avg ?? (isTenGrade ? target.marketPrice : null),

@@ -19,7 +19,7 @@ const gemRateDue = (c) => c.status === "Raw" && !c.grade && hasGemRate(c) && Boo
 const gemRateSkipped = (c) => Boolean(c.noGemRate) && (c.noGemRate === true || daysSinceDate(c.noGemRate) < GEM_CHECK_DAYS);
 const withGemRate = (c, value) => ({ ...c, setGemRate: String(value), setGemRateAt: new Date().toISOString().slice(0, 10), noGemRate: null });
 const withoutGemRate = (c) => ({ ...c, noGemRate: new Date().toISOString().slice(0, 10) });
-const usesDefaultOdds = (card) => ["Default", "Your rate"].includes(gradingExpectationFor(card).source);
+const usesDefaultOdds = (card) => ["Default", "Default for older cards", "Your rate"].includes(gradingExpectationFor(card).source);
 // A raw card that would make money as a PSA 10 but has no gem rate, so the grade call is using the
 // default odds. Cards that lose money even as a 10 aren't worth looking up.
 function needsGemRate(card, computed) {
