@@ -1,4 +1,4 @@
-// "Do this next" on Home: the few decisions worth making now, biggest money first. It only ranks the
+// "Do this next" on Home: the few decisions worth making now, what's due first, then biggest money. It only ranks the
 // app's own calls (listing check-up, sell / grade decisions, price ages), so it can't disagree with them.
 
 const NEXT_STEPS_KEY = "cardflip_ev_next_steps_v1"; // { stepId: date it was put aside }
@@ -15,8 +15,7 @@ const NEXT_DUES_KEY = "cardflip_ev_next_steps_due_v1"; // { stepId: "YYYY-MM-DD"
 const NEXT_SEEN_KEY = "cardflip_ev_next_steps_seen_v1"; // { stepId: the day a "List by" step first showed up }
 const LIST_WITHIN_DAYS = 7; // time to list a card once the app says to
 const LIST_BATCH_WITHIN_DAYS = 14; // lots and groups of small cards take longer
-const TARGET_SOON_DAYS = 3; // a target like that only jumps the queue this close
-const NEXT_DUE_SOON_DAYS = 7; // from here a dated step goes ahead of the ranking
+const NEXT_DUE_SOON_DAYS = 7; // from here any dated step goes to the top, soonest first
 const NEXT_WINDOW_DAYS = 14; // how far ahead the end of a hold shows up
 const SELL_BY_BUFFER_DAYS = 7; // list this long before a selling window closes
 
@@ -205,7 +204,6 @@ function nextSteps(cards, pokemonCards, postage) {
       why: `${names.slice(0, 6).join(", ")}${names.length > 6 ? ` and ${names.length - 6} more` : ""}. ${profitText(total).replace(/^a/, "A")} ${small.length === 1 ? "" : "between them "}before postage. Charge postage on top, or it eats the profit.`,
       listing: true,
       within: LIST_BATCH_WITHIN_DAYS,
-      batch: true, // shows its date but never jumps ahead of a valuable card
       worth: total * 0.5,
       tab: small.every((x) => x.c.sport === "Pokémon") ? "pokemon" : "portfolio",
     });
@@ -244,7 +242,6 @@ function nextSteps(cards, pokemonCards, postage) {
       listing: true,
       dueWhy: sellSeasonText(sport),
       within: LIST_BATCH_WITHIN_DAYS,
-      batch: true, // shows its date but never jumps ahead of a valuable card
       worth: g.value * 0.5,
       tab: sport === "Pokémon" ? "pokemon" : "portfolio",
     });
@@ -304,11 +301,11 @@ function NextSteps({ cards, pokemonCards, setTab }) {
     return s.latest && s.latest < by ? s.latest : by;
   }
 
-  // Your own date beats the app's. Anything overdue or due this week comes first, soonest at the top;
-  // the rest stay in money order.
+  // Your own date beats the app's. Anything overdue or due within a week comes first, soonest at the
+  // top (biggest money first on the same day); the rest stay in money order.
   const steps = useMemo(() => {
-    const dated = ranked.map((s) => ({ ...s, due: dues[s.id] !== undefined ? dues[s.id] || null : appDue(s), target: dues[s.id] === undefined && !s.due && Boolean(s.within) }));
-    const soon = (s) => Boolean(s.due) && !(s.target && s.batch) && daysUntil(s.due) <= (s.target ? TARGET_SOON_DAYS : NEXT_DUE_SOON_DAYS);
+    const dated = ranked.map((s) => ({ ...s, due: dues[s.id] !== undefined ? dues[s.id] || null : appDue(s) }));
+    const soon = (s) => Boolean(s.due) && daysUntil(s.due) <= NEXT_DUE_SOON_DAYS;
     return [...dated.filter(soon).sort((a, b) => a.due.localeCompare(b.due)), ...dated.filter((s) => !soon(s))];
   }, [ranked, dues, seen]);
   const isAside = (s) => aside[s.id] && (Date.now() - new Date(aside[s.id]).getTime()) / 86400000 < NEXT_STEPS_HIDE_DAYS;
